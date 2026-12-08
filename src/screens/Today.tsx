@@ -4,6 +4,7 @@ import {
   DNY, DNY_KR, addDays, cz, currentPhase, dayOf, diffDays, num, saveDay, startSession, stepTarget, today, weekday,
 } from '../lib/model';
 import { Bar, Check, Icon, Num, go } from '../ui';
+import { RestrictionBanner } from './Medical';
 
 export function setMetric(metrics: Metric[], type: string, date: string, value: number | null) {
   const old = metrics.find((m) => m.type === type && m.date === date);
@@ -61,7 +62,9 @@ export default function Today() {
             {phaseLine && ', ' + phaseLine}
           </p>
         </div>
+        <a className="round sos-round" href="#/karta" aria-label="Nouzová karta"><Icon n="karta" size={22} /></a>
       </header>
+      <RestrictionBanner />
 
       <div className="week" aria-label="Tento týden">
         {DNY_KR.map((d, i) => {

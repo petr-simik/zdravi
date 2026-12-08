@@ -6,6 +6,19 @@ import { TrainingHome, WorkoutDetail, SessionScreen, ExerciseScreen, PlanEditor 
 import Metrics from './screens/Metrics';
 import Health from './screens/Health';
 import More from './screens/More';
+import {
+  DiagnosesScreen, DoctorReport, EmergencyCard, LabsScreen, LockGate, MedsScreen, ProfileScreen, RestrictionsScreen, VisitsScreen,
+} from './screens/Medical';
+
+const MEDICAL: Record<string, (r: string[]) => JSX.Element> = {
+  profil: () => <ProfileScreen />,
+  leky: () => <MedsScreen />,
+  omezeni: () => <RestrictionsScreen />,
+  diagnozy: () => <DiagnosesScreen />,
+  navstevy: () => <VisitsScreen />,
+  vysledky: (r) => <LabsScreen name={r[2] ? decodeURIComponent(r[2]) : undefined} />,
+  zprava: () => <DoctorReport />,
+};
 
 const TABS = [
   ['dnes', 'Dnes'],
@@ -32,8 +45,9 @@ function useRoute() {
 function Welcome() {
   const [err, setErr] = useState('');
   const load = async (file?: File) => {
+    if (!file) return;
     try {
-      const text = file ? await file.text() : await (await fetch('/seed/seed.json')).text();
+      const text = await file!.text();
       const dump = JSON.parse(text);
       if (!dump.tables) throw new Error();
       importAll(dump);
@@ -54,11 +68,6 @@ function Welcome() {
           Nahrát můj plán ze souboru
           <input type="file" accept="application/json,.json" hidden onChange={(e) => load(e.target.files?.[0])} />
         </label>
-        {import.meta.env.DEV && (
-          <button className="btn wide" onClick={() => load()}>
-            Načíst seed (jen při vývoji)
-          </button>
-        )}
         <button className="btn ghost wide" onClick={() => importAll({ tables: { profiles: [{ id: 'me', household_id: 'home', name: '' }] } })}>
           Začít s prázdnou aplikací
         </button>
@@ -73,9 +82,12 @@ export default function App() {
   const profiles = useTable('profiles');
   if (!profiles.length) return <Welcome />;
 
+  if (r[0] === 'karta')
+    return <main className="app"><EmergencyCard /></main>;
   const tab = r[0] && TABS.some((t) => t[0] === r[0]) ? r[0] : 'dnes';
   let screen;
-  if (tab === 'trenink') {
+  if (tab === 'zdravi' && r[1] && MEDICAL[r[1]]) screen = <LockGate>{MEDICAL[r[1]](r)}</LockGate>;
+  else if (tab === 'trenink') {
     if (r[1] === 'w' && r[2]) screen = <WorkoutDetail id={r[2]} />;
     else if (r[1] === 's' && r[2]) screen = <SessionScreen id={r[2]} />;
     else if (r[1] === 'c' && r[2]) screen = <ExerciseScreen id={r[2]} />;

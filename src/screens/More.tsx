@@ -2,6 +2,62 @@ import { useState } from 'react';
 import { exportAll, get, ids, importAll, put, useTable, wipe } from '../lib/store';
 import { Phase, cz, currentPhase, today } from '../lib/model';
 import { Check } from '../ui';
+import { bioAvailable, disableBio, enableBio, hasBio, hasLock, removeLock, setPin, unlockPin, useUnlocked } from '../lib/lock';
+import { useEffect } from 'react';
+
+function LockSettings() {
+  useUnlocked();
+  const [pin, setP] = useState('');
+  const [old, setOld] = useState('');
+  const [msg, setMsg] = useState('');
+  const [bio, setBio] = useState(false);
+  useEffect(() => { bioAvailable().then(setBio); }, []);
+  const locked = hasLock();
+  const checkOld = async () => {
+    if (!locked) return true;
+    if (await unlockPin(old)) return true;
+    setMsg('Současný PIN nesedí.');
+    return false;
+  };
+  return (
+    <div className="card">
+      <p className="small muted">
+        Zdravotní záznamy (záložka Zdraví) se schovají za PIN. Nouzová karta zůstane přístupná bez něj. Je to zámek
+        obrazovky: data v telefonu šifrovaná nejsou, chrání je hlavně zámek samotného telefonu.
+      </p>
+      {locked && (
+        <label className="field"><span>Současný PIN</span>
+          <input className="inp" type="password" inputMode="numeric" value={old} onChange={(e) => setOld(e.target.value.replace(/\D/g, ''))} /></label>
+      )}
+      <label className="field"><span>{locked ? 'Nový PIN' : 'PIN (4 až 8 číslic)'}</span>
+        <input className="inp" type="password" inputMode="numeric" value={pin} maxLength={8} onChange={(e) => setP(e.target.value.replace(/\D/g, ''))} /></label>
+      <div className="btns" style={{ marginTop: 12 }}>
+        <button className="btn pri" disabled={pin.length < 4} onClick={async () => {
+          if (!(await checkOld())) return;
+          await setPin(pin); setP(''); setOld(''); setMsg('PIN je nastavený.');
+        }}>{locked ? 'Změnit PIN' : 'Nastavit PIN'}</button>
+        {locked && (
+          <button className="btn danger ghost" onClick={async () => {
+            if (!(await checkOld())) return;
+            if (confirm('Vypnout zámek zdravotní sekce?')) { removeLock(); setOld(''); setMsg('Zámek je vypnutý.'); }
+          }}>Vypnout zámek</button>
+        )}
+      </div>
+      {locked && bio && (
+        <div className="btns" style={{ marginTop: 8 }}>
+          {hasBio() ? (
+            <button className="btn ghost" onClick={() => { disableBio(); setMsg('Odemykání otiskem je vypnuté.'); }}>Vypnout otisk nebo obličej</button>
+          ) : (
+            <button className="btn ghost" onClick={() => enableBio().then(() => setMsg('Odemykání otiskem nebo obličejem je zapnuté.'), (e) => setMsg('Nepovedlo se: ' + e.message))}>
+              Odemykat otiskem nebo obličejem
+            </button>
+          )}
+        </div>
+      )}
+      {msg && <p role="status" className="small" style={{ marginTop: 10 }}>{msg}</p>}
+    </div>
+  );
+}
 
 function download(name: string, text: string, type: string) {
   const a = document.createElement('a');
@@ -87,6 +143,11 @@ export default function More() {
       </section>
 
       <section className="sec">
+        <h2>Zámek zdravotní sekce</h2>
+        <LockSettings />
+      </section>
+
+      <section className="sec">
         <h2>Moje data</h2>
         <div className="card">
           <p className="small muted">
@@ -95,7 +156,7 @@ export default function More() {
           </p>
           <div className="btns" style={{ marginTop: 12 }}>
             <button className="btn" onClick={() => download(`zdravi-zaloha-${today()}.json`, JSON.stringify(exportAll()), 'application/json')}>
-              Stáhnout zálohu (JSON)
+              Stáhnout zálohu (JSON, bez příloh)
             </button>
             <button className="btn" onClick={csv}>Stáhnout CSV</button>
             <label className="btn">
@@ -108,8 +169,10 @@ export default function More() {
                   try {
                     const dump = JSON.parse(await e.target.files![0].text());
                     if (!dump.tables) throw new Error();
-                    importAll(dump);
-                    setMsg('Záloha je nahraná.');
+                    const r = importAll(dump);
+                    setMsg(dump.merge
+                      ? `Doplněno ${r.added} záznamů, ${r.skipped} už v aplikaci bylo a zůstaly beze změny.`
+                      : 'Záloha je nahraná.');
                   } catch {
                     setMsg('Soubor se nepodařilo načíst. Vyber zálohu z aplikace Zdraví.');
                   }

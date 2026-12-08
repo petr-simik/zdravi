@@ -16,6 +16,10 @@ const PATHS: Record<string, string> = {
   down: 'M6 9l6 6 6-6',
   x: 'M6 6l12 12M18 6L6 18',
   pause: 'M9 5v14M15 5v14',
+  karta: 'M4 6h16v12H4zM12 9v6M9 12h6',
+  alert: 'M12 4 2.5 20h19zM12 10v4M12 17h.01',
+  file: 'M7 3h7l4 4v14H7zM14 3v4h4',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
 };
 
 export function Icon({ n, size = 24 }: { n: string; size?: number }) {

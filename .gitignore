@@ -3,3 +3,6 @@ dist
 seed/*.json
 !seed/priklad.json
 *.local
+
+# Soukromá zdravotní data, nikdy do gitu
+soukrome/

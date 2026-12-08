@@ -2,6 +2,17 @@ import { useState } from 'react';
 import { put, remove, uid, useTable, Row } from '../lib/store';
 import { Day, cz, dayOf, saveDay, today } from '../lib/model';
 import { Check, Icon, Sheet } from '../ui';
+import { LockGate, MedicalLinks, RestrictionBanner } from './Medical';
+import { exportHealth } from '../lib/health';
+import { lock, hasLock } from '../lib/lock';
+
+function download(name: string, text: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 
 export default function Health() {
   const supplements = [...useTable<Row>('supplements')].sort((a, b) => a.order - b.order);
@@ -12,12 +23,22 @@ export default function Health() {
   const [sup, setSup] = useState<Row | null>(null);
 
   return (
-    <>
+    <LockGate>
       <header className="top">
         <h1 className="plain">Zdraví</h1>
+        {hasLock() && (
+          <button className="round" aria-label="Zamknout" onClick={lock}><Icon n="lock" size={20} /></button>
+        )}
       </header>
+      <a className="btn sos wide" href="#/karta"><Icon n="karta" size={22} /> Nouzová karta</a>
+      <div style={{ marginTop: 10 }}><RestrictionBanner /></div>
 
-      <section className="sec" style={{ marginTop: 0 }}>
+      <section className="sec">
+        <h2>Zdravotní karta</h2>
+        <MedicalLinks />
+      </section>
+
+      <section className="sec">
         <h2>Suplementy <small>dnes</small></h2>
         <div className="list">
           {supplements.map((s) => (
@@ -78,6 +99,16 @@ export default function Health() {
         </button>
       </section>
 
+      <section className="sec">
+        <h2>Export</h2>
+        <div className="card">
+          <p className="small muted">Zdravotní data (profil, léky, diagnózy, návštěvy, výsledky, omezení, úkoly) jako JSON. Přiložené PDF v něm nejsou.</p>
+          <button className="btn" style={{ marginTop: 10 }} onClick={() => download(`zdravi-karta-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(exportHealth(), null, 1))}>
+            Stáhnout zdravotní data (JSON)
+          </button>
+        </div>
+      </section>
+
       {edit && (
         <Sheet title={edit.isNew ? 'Nový úkol' : 'Upravit úkol'} onClose={() => setEdit(null)}>
           <label className="field"><span>Co udělat</span>
@@ -124,6 +155,6 @@ export default function Health() {
           </div>
         </Sheet>
       )}
-    </>
+    </LockGate>
   );
 }

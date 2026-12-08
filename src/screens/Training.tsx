@@ -5,6 +5,7 @@ import {
   cz, currentPhase, lastEntry, makeEntry, num, progression, repsLabel, startSession, targetRpe, today,
 } from '../lib/model';
 import { Chart, Icon, Num, Sheet, go } from '../ui';
+import { RestrictionBanner } from './Medical';
 
 const Back = ({ to = '#/trenink', label = 'Trénink' }) => (
   <a className="back" href={to}>
@@ -38,6 +39,7 @@ export function TrainingHome() {
       <header className="top">
         <h1 className="plain">Trénink</h1>
       </header>
+      <RestrictionBanner affects="training" />
       {workouts.length === 0 && (
         <div className="card empty">Zatím tu není žádný plán. Nahraj ho v záložce Více nebo si založ první trénink.</div>
       )}
@@ -115,6 +117,7 @@ export function WorkoutDetail({ id }: { id: string }) {
           <p className="sub">{w.name}, {DNY[w.weekday - 1]}, cílové RPE {rpe}</p>
         </div>
       </header>
+      <RestrictionBanner affects="training" />
       <div className="list">
         {w.items.map((it, i) => {
           const ex = exercises.find((e) => e.id === it.exercise_id);
@@ -187,6 +190,7 @@ export function SessionScreen({ id }: { id: string }) {
           </p>
         </div>
       </header>
+      {!s.finished_at && <RestrictionBanner affects="training" />}
 
       {s.entries.map((e, ei) => {
         const ex = exOf(e.exercise_id);

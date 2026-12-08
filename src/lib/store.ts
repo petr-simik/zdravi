@@ -14,6 +14,7 @@ export interface Row {
 
 const DB_NAME = 'zdravi';
 const STORE = 'rows';
+const FILES = 'files'; // přílohy (PDF, fotky): jen v zařízení, mimo paměť a mimo zálohu JSON
 let db: IDBDatabase | null = null;
 const data = new Map<string, Map<string, Row>>();
 const cache = new Map<string, Row[]>();
@@ -34,8 +35,12 @@ export function ids() {
 
 function open(): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE, { keyPath: 'key' });
+    const r = indexedDB.open(DB_NAME, 2);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'key' });
+      if (!d.objectStoreNames.contains(FILES)) d.createObjectStore(FILES, { keyPath: 'id' });
+    };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
@@ -123,26 +128,56 @@ export function exportAll() {
 }
 
 // Seed i záloha mají stejný tvar. "me" a "home" se nahradí místním uživatelem a domácností.
-export function importAll(dump: { tables: Record<string, Row[]> }) {
+// merge: true = jen doplnit chybějící řádky, nic existujícího nepřepsat (odškrtnuté úkoly zůstanou).
+export function importAll(dump: { merge?: boolean; tables: Record<string, Row[]> }) {
   const me = ids();
+  let added = 0, skipped = 0;
   for (const [table, rows] of Object.entries(dump.tables)) {
     for (const row of rows) {
       const r = { ...row };
       if (!r.user_id || r.user_id === 'me') r.user_id = me.user_id;
       if (r.household_id === 'home') r.household_id = me.household_id;
       if (r.id === 'me') r.id = me.user_id;
+      if (dump.merge && data.get(table)?.has(r.id)) { skipped++; continue; }
       put(table, r);
+      added++;
     }
   }
+  return { added, skipped };
+}
+
+// ---- přílohy ----
+export interface StoredFile { id: string; name: string; type: string; blob: Blob; added_at: string }
+export function putFile(file: File): Promise<string> {
+  const id = uid();
+  const rec: StoredFile = { id, name: file.name, type: file.type, blob: file, added_at: new Date().toISOString() };
+  return new Promise((res, rej) => {
+    const t = db!.transaction(FILES, 'readwrite');
+    t.objectStore(FILES).put(rec);
+    t.oncomplete = () => res(id);
+    t.onerror = () => rej(t.error);
+  });
+}
+export function getFile(id: string): Promise<StoredFile | undefined> {
+  return new Promise((res) => {
+    const r = db!.transaction(FILES).objectStore(FILES).get(id);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => res(undefined);
+  });
+}
+export function deleteFile(id: string) {
+  db?.transaction(FILES, 'readwrite').objectStore(FILES).delete(id);
 }
 
 export async function wipe() {
   await new Promise<void>((res) => {
-    const t = db!.transaction(STORE, 'readwrite');
+    const t = db!.transaction([STORE, FILES], 'readwrite');
     t.objectStore(STORE).clear();
+    t.objectStore(FILES).clear();
     t.oncomplete = () => res();
   });
   data.clear();
   cache.clear();
   localStorage.removeItem('zdravi.ids');
+  localStorage.removeItem('zdravi.lock');
 }
