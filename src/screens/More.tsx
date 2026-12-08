@@ -74,6 +74,7 @@ export default function More() {
   const [theme, setTheme] = useState(localStorage.getItem('zdravi.theme') ?? 'auto');
   const [msg, setMsg] = useState('');
   const cur = currentPhase(phases);
+  const open = useUnlocked(); // záloha obsahuje i zdravotní data, proto jen po odemčení
 
   const pick = (t: string) => {
     setTheme(t);
@@ -154,12 +155,17 @@ export default function More() {
             Data jsou uložená jen v tomhle zařízení. Jednou za čas si stáhni zálohu, stejným souborem je přeneseš i do
             jiného telefonu nebo počítače.
           </p>
+          {!open && (
+            <p className="small" style={{ marginTop: 10 }}>
+              Zálohu stáhneš nebo nahraješ po odemčení záložky Zdraví (obsahuje zdravotní záznamy).
+            </p>
+          )}
           <div className="btns" style={{ marginTop: 12 }}>
-            <button className="btn" onClick={() => download(`zdravi-zaloha-${today()}.json`, JSON.stringify(exportAll()), 'application/json')}>
+            <button className="btn" disabled={!open} onClick={() => download(`zdravi-zaloha-${today()}.json`, JSON.stringify(exportAll()), 'application/json')}>
               Stáhnout zálohu (JSON, bez příloh)
             </button>
-            <button className="btn" onClick={csv}>Stáhnout CSV</button>
-            <label className="btn">
+            <button className="btn" disabled={!open} onClick={csv}>Stáhnout CSV</button>
+            <label className="btn" style={open ? undefined : { opacity: 0.45, pointerEvents: 'none' }} aria-disabled={!open}>
               Nahrát zálohu
               <input
                 type="file"

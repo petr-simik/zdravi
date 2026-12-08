@@ -41,8 +41,16 @@ function open(): Promise<IDBDatabase> {
       if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'key' });
       if (!d.objectStoreNames.contains(FILES)) d.createObjectStore(FILES, { keyPath: 'id' });
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      // Nová verze aplikace v jiném okně: tohle zavřít a načíst znovu, ať upgrade neuvázne.
+      r.result.onversionchange = () => { r.result.close(); location.reload(); };
+      res(r.result);
+    };
     r.onerror = () => rej(r.error);
+    r.onblocked = () => {
+      document.body.innerHTML =
+        '<p style="padding:24px;font:18px system-ui">Aplikace Zdraví je otevřená ještě v jiném okně. Zavři ho a tohle obnov.</p>';
+    };
   });
 }
 

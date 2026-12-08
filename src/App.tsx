@@ -50,6 +50,7 @@ function Welcome() {
       const text = await file!.text();
       const dump = JSON.parse(text);
       if (!dump.tables) throw new Error();
+      if (!dump.tables.profiles?.length) dump.tables.profiles = [{ id: 'me', household_id: 'home', name: '' }];
       importAll(dump);
     } catch {
       setErr('Soubor se nepodařilo načíst. Vyber soubor seed.json nebo zálohu z aplikace Zdraví.');

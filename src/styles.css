@@ -938,8 +938,17 @@ input[type='range'] {
   @page {
     margin: 12mm;
   }
-  :root {
+  :root,
+  :root[data-theme='dark'],
+  :root:not([data-theme='light']) {
     color-scheme: light;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #eef1ef;
+    --ink: #10242a;
+    --muted: #536469;
+    --line: #c9d2cf;
+    --warn: #b3261e;
   }
   body {
     background: #fff !important;
