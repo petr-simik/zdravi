@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { get, ids, put, remove, uid, useTable } from '../lib/store';
 import {
   DNY, Entry, Exercise, GAP_DAYS, Phase, PlanItem, Session, SetLog, Workout,
-  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsLabel, setText, startSession, targetRpe, today, topSet,
+  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsLabel, setText, startSession, targetRpe, toRange, today, topSet,
 } from '../lib/model';
 import { useRestrictions } from '../lib/health';
 import { startRest, stopRest, useWakeLock } from '../lib/timer';
@@ -19,6 +19,59 @@ const Back = ({ to = '#/trenink', label = 'Trénink' }) => (
 const ExImg = ({ ex }: { ex?: Exercise }) => (ex?.image ? <img className="ex-img" src={ex.image} alt="" loading="lazy" /> : null);
 const doneSets = (e: Entry) => e.sets.filter((x) => x.done).length;
 const isDone = (e: Entry) => e.sets.length > 0 && doneSets(e) === e.sets.length;
+
+// ---------- rozsahy opakování ----------
+// Jednorázová nabídka: pevný počet (3×8) změnit na rozsah (3×8-10). Nic se nemění bez potvrzení.
+function RangeOffer({ workouts }: { workouts: Workout[] }) {
+  const exercises = useTable<Exercise>('exercises');
+  const profile = get('profiles', ids().user_id);
+  const [open, setOpen] = useState(false);
+  const [off, setOff] = useState<string[]>([]);
+  const rows = workouts.flatMap((w) => w.items.map((it, i) => ({ w, it, i, to: toRange(it), key: w.id + ':' + i }))).filter((r) => r.to !== r.it);
+  if (!rows.length || profile?.training?.ranges === false) return null;
+  const setPref = () => put('profiles', { ...profile, id: ids().user_id, training: { ...profile?.training, ranges: false } });
+  const use = rows.filter((r) => !off.includes(r.key));
+  const apply = () => {
+    for (const w of workouts) {
+      const items = w.items.map((it, i) => (use.some((r) => r.key === w.id + ':' + i) ? toRange(it) : it));
+      if (items.some((x, i) => x !== w.items[i])) put('workouts', { ...w, items });
+    }
+    if (off.length) setPref(); // zbytek chce nechat pevný, neptat se znovu
+    setOpen(false);
+  };
+  return (
+    <>
+      <button className="tip" onClick={() => setOpen(true)}>
+        <span className="grow">Změnit pevná opakování na rozsahy<span className="muted small">nejdřív přidáš opakování, pak váhu</span></span>
+        <Icon n="next" size={20} />
+      </button>
+      {open && (
+        <Sheet title="Rozsahy opakování" onClose={() => setOpen(false)}>
+          <p className="muted">Začneš na spodku rozsahu, postupně přidáváš opakování a váhu zvedneš, až dáš horní číslo ve všech sériích. Co chceš nechat pevné, odškrtni.</p>
+          {workouts.filter((w) => rows.some((r) => r.w === w)).map((w) => (
+            <div className="field" key={w.id}>
+              <span>Trénink {w.code}</span>
+              <div className="list">
+                {rows.filter((r) => r.w === w).map((r) => (
+                  <button key={r.key} className={'row pick-r' + (off.includes(r.key) ? '' : ' is-done')} role="checkbox" aria-checked={!off.includes(r.key)}
+                    onClick={() => setOff(off.includes(r.key) ? off.filter((k) => k !== r.key) : [...off, r.key])}>
+                    <span className="box"><Icon n="check" size={18} /></span>
+                    <span className="grow t">{exercises.find((e) => e.id === r.it.exercise_id)?.name ?? r.it.exercise_id}</span>
+                    <span className="small">{r.it.sets}×{r.it.reps_max} na <b>{r.to.reps_min}-{r.to.reps_max}</b></span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="btns">
+            <button className="btn" onClick={() => { setPref(); setOpen(false); }}>Nechat pevné</button>
+            <button className="btn pri" disabled={!use.length} onClick={apply}>Změnit {use.length < rows.length ? use.length : 'vše'}</button>
+          </div>
+        </Sheet>
+      )}
+    </>
+  );
+}
 
 // ---------- přehled ----------
 export function TrainingHome() {
@@ -50,6 +103,7 @@ export function TrainingHome() {
           </a>
         ))}
       </div>
+      <RangeOffer workouts={workouts} />
       <button
         className="btn ghost wide"
         style={{ marginTop: 10 }}
@@ -197,13 +251,20 @@ export function SessionScreen({ id }: { id: string }) {
     const entries = s.entries.map((y, i) => i !== ei ? y : {
       ...y,
       sets: y.sets.map((z, j) =>
-        j === si ? { ...z, done: on, reps: z.reps ?? (on ? e.target.reps_max : null) }
+        j === si ? { ...z, done: on, reps: z.reps ?? (on ? e.target.reps_min : null) }
         : on && j > si && !z.done && z.weight == null ? { ...z, weight: x.weight } : z),
     });
     save(entries);
     if (!on || !now) return;
     if (entries.every(isDone)) stopRest();
     else startRest(rest);
+  };
+  // Přidání váhy jedním klepnutím: všechny série na novou váhu a zpátky na spodek rozsahu. Další klepnutí to vrátí.
+  const raise = (ei: number, base: number, k: number) => {
+    const e = s.entries[ei];
+    const back = e.sets[0].weight === base + k;
+    const old = back ? makeEntry(e.target, e.exercise_id).sets : [];
+    save(s.entries.map((y, i) => (i !== ei ? y : { ...y, sets: y.sets.map((z, j) => (back ? { ...(old[j] ?? { ...z, weight: base }) } : { ...z, weight: base + k, reps: e.target.reps_min })) })));
   };
   const setRpe = (ei: number, si: number, v: number) => {
     const entries = s.entries.map((e, i) => (i !== ei ? e : { ...e, sets: e.sets.map((x, j) => (j === si ? { ...x, rpe: v } : x)) }));
@@ -285,8 +346,9 @@ export function SessionScreen({ id }: { id: string }) {
         const unit = e.target.unit;
         const open = cur === ei;
         const full = isDone(e);
-        const rada = now && !restricted ? advice(prev, log ? diffDays(log.session.date, s.date) : null, painOk) : undefined;
+        const rada = now && !restricted ? advice(prev, log ? diffDays(log.session.date, s.date) : null, painOk, e.target) : undefined;
         const tip = easy && rada?.kind !== 'easy' ? undefined : rada; // pauzu už hlásí poznámka nahoře
+        const base = topSet(prev)?.weight ?? null;
         const ask = e.sets.findIndex((x) => x.done && x.rpe == null);
         const first = e.sets.findIndex((x) => !x.done);
         return (
@@ -306,7 +368,18 @@ export function SessionScreen({ id }: { id: string }) {
             </button>
             {open && (
               <>
-                {tip && <p className={'note ' + tip.kind}>{tip.text}</p>}
+                {tip && (
+                  <div className={'note ' + tip.kind}>
+                    <p>{tip.text}</p>
+                    {tip.steps && (
+                      <div className="plus">
+                        {tip.steps.map((k) => (
+                          <button key={k} disabled={doneSets(e) > 0} aria-pressed={base != null && e.sets[0].weight === base + k} onClick={() => raise(ei, base!, k)}>+{num(k, 2)} kg</button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {ex?.note && <p className="note">{ex.note}</p>}
                 {prev && <p className="muted small prev">Minule {prev.sets.filter((x) => x.done).map((x) => setText(x, unit) + (x.rpe ? ` (${num(x.rpe)})` : '')).join(', ')}</p>}
                 <div className="sets">
@@ -321,7 +394,7 @@ export function SessionScreen({ id }: { id: string }) {
                     <div className={'set' + (x.done ? ' ok' : si === first ? ' now' : '')} key={si}>
                       <span>{si + 1}</span>
                       <Num value={x.weight} label={`Série ${si + 1}, váha`} placeholder="-" range={[0, 500]} onChange={(v) => setSet(ei, si, { weight: v })} />
-                      <Num value={x.reps} label={`Série ${si + 1}, počet`} placeholder={String(e.target.reps_max)} range={[0, 9999]} onChange={(v) => setSet(ei, si, { reps: v })} />
+                      <Num value={x.reps} label={`Série ${si + 1}, počet`} placeholder={String(e.target.reps_min)} range={[0, 9999]} onChange={(v) => setSet(ei, si, { reps: v })} />
                       <Num value={x.rpe} label={`Série ${si + 1}, RPE`} placeholder="-" range={[1, 10]} onChange={(v) => setSet(ei, si, { rpe: v })} />
                       <button className="tick" aria-pressed={x.done} aria-label={`Série ${si + 1} hotová`} onClick={() => tick(ei, si)}>
                         <Icon n="check" size={22} />
@@ -443,6 +516,13 @@ function Summary({ s, nameOf }: { s: Session; nameOf: (id: string) => string }) 
     const a = topSet(lastEntry(e.exercise_id, s)), b = topSet(e);
     return a?.weight && b?.weight && a.weight !== b.weight ? [`${nameOf(e.exercise_id)}: ${num(a.weight)} na ${num(b.weight)} kg`] : [];
   });
+  // Při stejné váze a stejném počtu sérií: rozdíl v součtu opakování.
+  const reps = s.entries.flatMap((e) => {
+    const p = lastEntry(e.exercise_id, s);
+    if (!p || e.target.unit !== 'op' || doneSets(p) !== doneSets(e) || (topSet(p)?.weight ?? 0) !== (topSet(e)?.weight ?? 0)) return [];
+    const sum = (x: Entry) => x.sets.filter((y) => y.done).reduce((n, y) => n + (y.reps ?? 0), 0);
+    return sum(p) !== sum(e) ? [`${nameOf(e.exercise_id)}: ${sum(p)} na ${sum(e)}`] : [];
+  });
   const pains = s.entries.filter((e) => e.pain).map((e) => `${nameOf(e.exercise_id)} ${e.pain}/10`);
   return (
     <div className="card sum">
@@ -452,6 +532,7 @@ function Summary({ s, nameOf }: { s: Session; nameOf: (id: string) => string }) 
         {rated.length > 0 && <div><dt>Průměrné RPE</dt><dd>{num(rated.reduce((n, x) => n + x.rpe!, 0) / rated.length)}</dd></div>}
       </dl>
       {moves.length > 0 && <p><b>Změna váhy proti minule</b><br />{moves.join(', ')}</p>}
+      {reps.length > 0 && <p><b>Opakování celkem při stejné váze</b><br />{reps.join(', ')}</p>}
       {pains.length > 0 && <p><b>Bolest</b><br />{pains.join(', ')}</p>}
     </div>
   );
@@ -536,7 +617,7 @@ export function PlanEditor({ id }: { id: string }) {
     save({ items });
   };
   const addItem = (exercise_id: string) => {
-    save({ items: [...w.items, { exercise_id, sets: 3, reps_min: 10, reps_max: 10, unit: 'op' }] });
+    save({ items: [...w.items, { exercise_id, sets: 3, reps_min: 10, reps_max: 12, unit: 'op' }] });
     setAdd(false);
     setName('');
   };
@@ -575,8 +656,8 @@ export function PlanEditor({ id }: { id: string }) {
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.3fr', gap: 6 }}>
             <label className="field"><span>Série</span><Num value={it.sets} label="Série" onChange={(v) => v && setItem(i, { sets: Math.max(1, Math.round(v)) })} /></label>
-            <label className="field"><span>Od</span><Num value={it.reps_min} label="Opakování od" onChange={(v) => v && setItem(i, { reps_min: v })} /></label>
-            <label className="field"><span>Do</span><Num value={it.reps_max} label="Opakování do" onChange={(v) => v && setItem(i, { reps_max: v })} /></label>
+            <label className="field"><span>Od</span><Num value={it.reps_min} label="Opakování od" onChange={(v) => v && setItem(i, { reps_min: v, reps_max: Math.max(v, it.reps_max) })} /></label>
+            <label className="field"><span>Do</span><Num value={it.reps_max} label="Opakování do" range={[it.reps_min, 9999]} onChange={(v) => v && setItem(i, { reps_max: v })} /></label>
             <label className="field">
               <span>Jednotka</span>
               <select className="inp" value={it.unit} onChange={(e) => setItem(i, { unit: e.target.value as PlanItem['unit'] })}>

@@ -59,8 +59,8 @@ test('druhé nahrání se slučováním nic nepřepíše', () => {
 test('rada k váze: přidat, chybějící RPE, bolest, dlouhá pauza', () => {
   const { advice } = model;
   assert.equal(advice(entry(), 3, 3).kind, 'up');
-  assert.match(advice(entry(), 3, 3).text, /2,5 až 5 kg/);
-  assert.match(advice(entry({}, { weight: 12 }), 3, 3).text, /nejmenší krok/);
+  assert.deepEqual(advice(entry(), 3, 3).steps, [2.5, 5]);
+  assert.deepEqual(advice(entry({}, { weight: 12 }), 3, 3).steps, [1, 2, 2.5]);
   assert.equal(advice(entry({}, { rpe: 8 }), 3, 3), undefined);
   assert.equal(advice(entry({}, { rpe: null }), 3, 3).kind, 'info');
   assert.equal(advice(entry({ pain: 5 }), 3, 3).kind, 'easy');
@@ -159,4 +159,31 @@ test('zpětný zápis tréninku nemá čas začátku', () => {
   const w = { id: 'w', code: 'A', name: 'A', weekday: 1, items: [item()] };
   assert.equal(model.startSession(w, '2026-01-05').started_at, undefined);
   assert.ok(model.startSession(w).started_at);
+});
+
+test('rozsahy opakování: převod a postup opakování, pak váha', () => {
+  const { toRange, advice, repsLabel } = model;
+  const r = (n, x = {}) => { const t = toRange(item({ reps_min: n, reps_max: n, ...x })); return `${t.reps_min}-${t.reps_max}`; };
+  assert.deepEqual([5, 8, 10, 12, 15].map((n) => r(n)), ['5-6', '8-10', '10-12', '12-15', '15-20']);
+  assert.equal(r(30, { unit: 'm' }), '30-30');
+  const ranged = item({ reps_min: 8, reps_max: 10 });
+  assert.equal(toRange(ranged), ranged);
+
+  // Minule 3×10 podle starého pevného plánu, dnes platí 10-12: ještě nepřidávat váhu.
+  const now = item({ reps_min: 10, reps_max: 12 });
+  const a = advice(entry(), 3, 3, now);
+  assert.equal(a.kind, 'info');
+  assert.match(a.text, /přidej opakování, cíl je 3×12/);
+  // Horní hranice ve všech sériích: přidat váhu a začít na spodku.
+  const up = advice(entry({}, { reps: 12 }), 3, 3, now);
+  assert.equal(up.kind, 'up');
+  assert.match(up.text, /začít zase na 10/);
+  // Pod spodkem rozsahu a vysoké RPE uvnitř rozsahu.
+  assert.match(advice(entry({}, { reps: 9 }), 3, 3, now).text, /míň než 10/);
+  assert.equal(advice(entry({}, { reps: 11, rpe: 9 }), 3, 3, now), undefined);
+  // Bolest má přednost i na horní hranici.
+  assert.equal(advice(entry({ pain: 5 }, { reps: 12 }), 3, 3, now).kind, 'easy');
+  const plank = item({ reps_min: 20, reps_max: 30, unit: 's', per_side: true });
+  assert.match(advice(entry({}, { reps: 25, weight: null }), 3, 3, plank).text, /Přidej pár sekund, cíl je 3× 30 s na stranu/);
+  assert.equal(repsLabel(now), '3×10-12');
 });

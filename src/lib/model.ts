@@ -175,33 +175,50 @@ export function gapDays(date: string, exceptId?: string): number | null {
   return last ? diffDays(last, date) : null;
 }
 
-const allTop = (e: Entry) => {
+// Porovnává se s dnešním plánem, ne s tím, který platil minule: po zavedení rozsahu 10-12 už deset nestačí.
+const allTop = (e: Entry, t: PlanItem) => {
   const done = e.sets.filter((s) => s.done);
-  return done.length >= e.target.sets && done.every((s) => (s.reps ?? 0) >= e.target.reps_max);
+  return done.length >= t.sets && done.every((s) => (s.reps ?? 0) >= t.reps_max);
 };
+const calm = (e: Entry) => e.sets.filter((s) => s.done).every((s) => s.rpe != null && s.rpe <= 7);
 // Všechny série na horní hranici opakování a RPE nejvýš 7.
-export const progression = (e: Entry | undefined): boolean =>
-  !!e && allTop(e) && e.sets.filter((s) => s.done).every((s) => s.rpe != null && s.rpe <= 7);
+export const progression = (e: Entry | undefined, t = e?.target): boolean => !!e && !!t && allTop(e, t) && calm(e);
 
-export interface Advice { kind: 'up' | 'easy' | 'gap' | 'info'; text: string }
+// Rozsah místo pevného počtu: spodek zůstane, nahoru je kam přidávat opakování, než přijde těžší váha.
+export function toRange(i: PlanItem): PlanItem {
+  if (i.unit !== 'op' || i.reps_min !== i.reps_max) return i;
+  const n = i.reps_max;
+  return { ...i, reps_max: n + (n < 6 ? 1 : n <= 10 ? 2 : n < 15 ? 3 : 5) };
+}
+
+export interface Advice { kind: 'up' | 'easy' | 'gap' | 'info'; text: string; steps?: number[] }
 // Rada k váze podle posledního zápisu cviku. Bolest a dlouhá pauza mají vždycky přednost před přidáváním.
-// gap = kolik dní uplynulo od posledního zápisu tohohle cviku.
-export function advice(prev: Entry | undefined, gap: number | null, painOk: number): Advice | undefined {
-  if (!prev) return;
+// gap = kolik dní uplynulo od posledního zápisu tohohle cviku, steps = nabídnuté kroky váhy v kg.
+export function advice(prev: Entry | undefined, gap: number | null, painOk: number, target = prev?.target): Advice | undefined {
+  if (!prev || !target) return;
   if (prev.pain != null && prev.pain > painOk)
     return { kind: 'easy', text: `Minule bolest ${prev.pain}/10. Nepřidávej, uber nebo vyber náhradu přes „Bolí“.` };
   if (gap != null && gap >= GAP_DAYS)
     return { kind: 'gap', text: `Tenhle cvik naposledy před ${gap} dny. Začni lehčeji, než je předvyplněno, a nech si rezervu.` };
-  if (progression(prev)) {
-    const w = Math.max(...prev.sets.map((s) => s.weight ?? 0));
+  const { reps_min: lo, reps_max: hi, unit } = target;
+  const done = prev.sets.filter((s) => s.done);
+  const w = Math.max(0, ...done.map((s) => s.weight ?? 0));
+  if (progression(prev, target)) {
     if (!w) return { kind: 'up', text: 'Minule všechny série na horní hranici s RPE do 7. Můžeš zkusit těžší variantu.' };
     return {
       kind: 'up',
-      text: `Minule všechny série na horní hranici s RPE do 7. Zkus přidat ${w < 30 ? 'nejmenší krok, 1 až 2,5 kg' : '2,5 až 5 kg'}.`,
+      text: `Minule všechny série na horní hranici s RPE do 7. Zkus přidat váhu${lo < hi ? ` a začít zase na ${lo}` : ''}:`,
+      steps: w < 30 ? [1, 2, 2.5] : [2.5, 5],
     };
   }
-  if (allTop(prev) && prev.sets.some((s) => s.done && s.rpe == null))
-    return { kind: 'info', text: 'Minule jsi splnil všechny série, jen chybí RPE. Zapiš ho dnes, pak poznám, jestli přidat.' };
+  if (done.some((s) => s.reps != null && s.reps < lo))
+    return { kind: 'info', text: `Minule v některé sérii míň než ${unit === 's' ? secs(lo) : lo + (unit === 'm' ? ' m' : '')}. Zůstaň na váze, nebo trochu uber.` };
+  if (done.some((s) => s.rpe == null)) {
+    if (allTop(prev, target)) return { kind: 'info', text: 'Minule jsi splnil všechny série, jen chybí RPE. Zapiš ho dnes, pak poznám, jestli přidat.' };
+    return;
+  }
+  if (lo < hi && calm(prev) && !allTop(prev, target))
+    return { kind: 'info', text: `${w ? 'Drž váhu a přidej' : 'Přidej'} ${unit === 's' ? 'pár sekund' : unit === 'm' ? 'pár metrů' : 'opakování'}, cíl je ${repsLabel({ ...target, reps_min: hi })}.` };
 }
 
 export function makeEntry(item: PlanItem, exerciseId = item.exercise_id, original?: string): Entry {

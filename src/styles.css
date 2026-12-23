@@ -621,6 +621,18 @@ a.btn {
   font-weight: 500;
   line-height: 1.3;
 }
+button.tip {
+  width: 100%;
+  text-align: left;
+}
+.tip .small {
+  display: block;
+  font-weight: 400;
+}
+.pick-r.is-done .t {
+  color: inherit;
+  text-decoration: none;
+}
 .tip.bad {
   background: var(--warn-bg);
   color: var(--warn-ink);
@@ -879,6 +891,26 @@ input[type='range'] {
   background: var(--surface-2);
   font-size: 14px;
   line-height: 1.35;
+}
+.plus {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.plus button {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1.5px solid currentColor;
+  font: 700 20px/1 var(--display);
+}
+.plus button:disabled {
+  opacity: 0.4;
+}
+.plus [aria-pressed='true'] {
+  background: var(--done);
+  border-color: var(--done);
+  color: var(--surface);
 }
 .note.easy,
 .note.gap {
