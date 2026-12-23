@@ -1,31 +1,25 @@
-// Jednoduchý offline režim: co se jednou načetlo, je uložené.
-const CACHE = 'zdravi-v1';
+// Offline režim. Seznam souborů a verzi doplní při sestavení vite.config.ts.
+const VERSION = '__VERSION__';
+const FILES = ['__FILES__'];
+const CACHE = 'zdravi-' + VERSION;
+
 self.addEventListener('install', (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './manifest.webmanifest'])));
+  // Uloží se celé sestavení najednou, nebo nic. Stará verze zatím běží dál ze své mezipaměti.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('zdravi-') && k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
   );
-});
-self.addEventListener('message', (e) => {
-  const urls = (e.data && e.data.cache) || [];
-  caches.open(CACHE).then((c) => urls.filter((u) => u.startsWith(self.location.origin)).forEach((u) => c.add(u).catch(() => {})));
 });
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || !req.url.startsWith(self.location.origin)) return;
-  if (req.mode === 'navigate') {
-    e.respondWith(
-      fetch(req).then((res) => { caches.open(CACHE).then((c) => c.put('./', res.clone())); return res.clone(); }).catch(() => caches.match('./')),
-    );
-    return;
-  }
-  e.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
-      return res;
-    })),
-  );
+  if (req.method !== 'GET' || !req.url.startsWith(self.registration.scope)) return;
+  // Nejdřív mezipaměť, ať aplikace naběhne hned i na slabém signálu v posilovně. Nová verze se stáhne
+  // na pozadí jako nový service worker a aplikace ji nabídne tlačítkem.
+  const root = req.mode === 'navigate' || req.url === self.registration.scope;
+  e.respondWith(caches.open(CACHE).then((c) => c.match(root ? './' : req)).then((hit) => hit || fetch(req)));
 });

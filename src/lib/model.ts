@@ -40,7 +40,10 @@ export interface Session extends Row {
   workout_id: string;
   code: string;
   date: string;
+  started_at?: string;
   finished_at?: string;
+  warmup?: string[]; // odškrtnuté cviky rozcvičky
+  note?: string;
   entries: Entry[];
 }
 export interface Day extends Row {
@@ -54,6 +57,7 @@ export interface Habit extends Row {
   kind: 'check' | 'count';
   target?: number;
   unit?: string;
+  part?: Part;
   order: number;
 }
 export interface Metric extends Row {
@@ -68,6 +72,22 @@ export interface Phase extends Row {
   goals: { text: string; done?: boolean }[];
   steps: { until: string; target: number }[];
 }
+
+// ---- části dne ----
+export type Part = 'rano' | 'den' | 'vecer';
+export const PARTS: [Part, string][] = [['rano', 'Ráno'], ['den', 'Přes den'], ['vecer', 'Večer']];
+
+// Kam položka patří. Nastavené má přednost, jinak se to pozná ze slov nebo z hodiny v názvu a čase.
+export function partOf(x: { [k: string]: any }): Part {
+  if (x.part === 'rano' || x.part === 'den' || x.part === 'vecer') return x.part;
+  const t = `${x.name ?? ''} ${x.time ?? ''}`.toLowerCase();
+  if (/ráno|ranní|snída/.test(t)) return 'rano';
+  if (/večer|večeř|spaní|spán|na noc/.test(t)) return 'vecer';
+  const h = t.match(/(\d{1,2})[:.]\d{2}(?!\d)/);
+  if (h) return +h[1] < 11 ? 'rano' : +h[1] >= 17 ? 'vecer' : 'den';
+  return 'den';
+}
+export const partNow = (h = new Date().getHours()): Part => (h < 11 ? 'rano' : h < 17 ? 'den' : 'vecer');
 
 // ---- datum ----
 export const iso = (d: Date) =>
@@ -116,40 +136,76 @@ export function stepTarget(phase: Phase | undefined, date = today()): number | u
   if (!phase?.steps?.length) return undefined;
   return (phase.steps.find((s) => date <= s.until) ?? phase.steps[phase.steps.length - 1]).target;
 }
+const training = () => get('profiles', ids().user_id)?.training ?? {};
+export const GAP_DAYS = 14; // od téhle pauzy se nenavrhuje přidávat
+
 export function targetRpe(phase: Phase | undefined, date = today()): number {
-  const t = get('profiles', ids().user_id)?.training ?? {};
+  const t = training();
   if (!phase || date < phase.start) return t.rpe_start ?? 6;
   return diffDays(phase.start, date) < (t.rpe_switch_weeks ?? 2) * 7 ? t.rpe_start ?? 6 : t.rpe_after ?? 7;
 }
+export const easyRpe = (): number => training().rpe_start ?? 6;
 
 // ---- trénink ----
 export const sessions = () => all<Session>('sessions');
+const when = (s: Session) => s.date + 'T' + (s.started_at ?? s.finished_at ?? '').slice(11);
 
-export function lastEntry(exerciseId: string, beforeId?: string): Entry | undefined {
+// Poslední zápis cviku. S before jen ze starších tréninků, ať u starého zápisu nesvítí „minule“ z budoucna.
+export function lastLog(exerciseId: string, before?: Session): { session: Session; entry: Entry } | undefined {
   const list = sessions()
-    .filter((s) => s.id !== beforeId)
-    .sort((a, b) => (b.date + (b.updated_at ?? '')).localeCompare(a.date + (a.updated_at ?? '')));
-  for (const s of list) {
-    const e = s.entries.find((x) => x.exercise_id === exerciseId && x.sets.some((y) => y.done));
-    if (e) return e;
+    .filter((s) => !before || (s.id !== before.id && when(s) < when(before)))
+    .sort((a, b) => when(b).localeCompare(when(a)));
+  for (const session of list) {
+    const entry = session.entries.find((x) => x.exercise_id === exerciseId && x.sets.some((y) => y.done));
+    if (entry) return { session, entry };
   }
 }
+export const lastEntry = (exerciseId: string, before?: Session) => lastLog(exerciseId, before)?.entry;
 
-// Všechny série na horní hranici opakování a RPE nejvýš 7: navrhni přidat.
-export function progression(e: Entry | undefined): boolean {
-  if (!e) return false;
+// Kolik dní uplynulo od posledního dokončeného tréninku před daným dnem.
+export function gapDays(date: string, exceptId?: string): number | null {
+  const last = sessions()
+    .filter((s) => s.id !== exceptId && s.date <= date && s.entries.some((e) => e.sets.some((x) => x.done)))
+    .map((s) => s.date)
+    .sort()
+    .pop();
+  return last ? diffDays(last, date) : null;
+}
+
+const allTop = (e: Entry) => {
   const done = e.sets.filter((s) => s.done);
-  return (
-    done.length >= e.target.sets &&
-    done.every((s) => (s.reps ?? 0) >= e.target.reps_max && s.rpe != null && s.rpe <= 7 && (s.weight ?? 0) > 0)
-  );
+  return done.length >= e.target.sets && done.every((s) => (s.reps ?? 0) >= e.target.reps_max);
+};
+// Všechny série na horní hranici opakování a RPE nejvýš 7.
+export const progression = (e: Entry | undefined): boolean =>
+  !!e && allTop(e) && e.sets.filter((s) => s.done).every((s) => s.rpe != null && s.rpe <= 7);
+
+export interface Advice { kind: 'up' | 'easy' | 'gap' | 'info'; text: string }
+// Rada k váze podle posledního zápisu cviku. Bolest a dlouhá pauza mají vždycky přednost před přidáváním.
+// gap = kolik dní uplynulo od posledního zápisu tohohle cviku.
+export function advice(prev: Entry | undefined, gap: number | null, painOk: number): Advice | undefined {
+  if (!prev) return;
+  if (prev.pain != null && prev.pain > painOk)
+    return { kind: 'easy', text: `Minule bolest ${prev.pain}/10. Nepřidávej, uber nebo vyber náhradu přes „Bolí“.` };
+  if (gap != null && gap >= GAP_DAYS)
+    return { kind: 'gap', text: `Tenhle cvik naposledy před ${gap} dny. Začni lehčeji, než je předvyplněno, a nech si rezervu.` };
+  if (progression(prev)) {
+    const w = Math.max(...prev.sets.map((s) => s.weight ?? 0));
+    if (!w) return { kind: 'up', text: 'Minule všechny série na horní hranici s RPE do 7. Můžeš zkusit těžší variantu.' };
+    return {
+      kind: 'up',
+      text: `Minule všechny série na horní hranici s RPE do 7. Zkus přidat ${w < 30 ? 'nejmenší krok, 1 až 2,5 kg' : '2,5 až 5 kg'}.`,
+    };
+  }
+  if (allTop(prev) && prev.sets.some((s) => s.done && s.rpe == null))
+    return { kind: 'info', text: 'Minule jsi splnil všechny série, jen chybí RPE. Zapiš ho dnes, pak poznám, jestli přidat.' };
 }
 
 export function makeEntry(item: PlanItem, exerciseId = item.exercise_id, original?: string): Entry {
   const prev = lastEntry(exerciseId);
   return {
     exercise_id: exerciseId,
-    original_id: original,
+    ...(original ? { original_id: original } : {}),
     target: item,
     sets: Array.from({ length: item.sets }, (_, i) => {
       const p = prev?.sets[Math.min(i, prev.sets.length - 1)];
@@ -158,19 +214,35 @@ export function makeEntry(item: PlanItem, exerciseId = item.exercise_id, origina
   };
 }
 
-export function startSession(w: Workout): Session {
-  const open = sessions().find((s) => s.workout_id === w.id && s.date === today() && !s.finished_at);
+export function startSession(w: Workout, date = today()): Session {
+  const open = sessions().find((s) => s.workout_id === w.id && s.date === date && !s.finished_at);
   if (open) return open;
   return put<Session>('sessions', {
     id: uid(),
     workout_id: w.id,
     code: w.code,
-    date: today(),
+    date,
+    started_at: new Date().toISOString(),
     entries: w.items.map((i) => makeEntry(i)),
   });
 }
 
-export const repsLabel = (i: PlanItem) =>
-  `${i.sets}×${i.reps_min === i.reps_max ? i.reps_min : i.reps_min + '-' + i.reps_max}${
-    i.unit === 'op' ? '' : ' ' + i.unit
-  }${i.per_side ? ' na stranu' : ''}`;
+// ---- texty ----
+export const plural = (n: number, one: string, few: string, many: string) =>
+  `${num(n)} ${n === 1 ? one : n >= 2 && n <= 4 && Number.isInteger(n) ? few : many}`;
+export const secs = (n: number) => (n >= 120 && n % 30 === 0 ? `${num(n / 60)} min` : `${n} s`);
+
+export const repsLabel = (i: PlanItem) => {
+  const side = i.per_side ? ' na stranu' : '';
+  if (i.unit === 's' && i.reps_min === i.reps_max) return `${i.sets > 1 ? i.sets + '× ' : ''}${secs(i.reps_max)}${side}`;
+  const r = i.reps_min === i.reps_max ? i.reps_min : `${i.reps_min}-${i.reps_max}`;
+  return `${i.sets}×${r}${i.unit === 'op' ? '' : ' ' + i.unit}${side}`;
+};
+export const setText = (s: SetLog, unit: string) =>
+  `${s.weight ? num(s.weight) + ' kg × ' : ''}${s.reps == null ? '-' : unit === 's' ? secs(s.reps) : s.reps + (unit === 'op' ? '' : ' ' + unit)}`;
+// Nejtěžší hotová série, u cviků bez váhy nejvíc opakování.
+export function topSet(e: Entry | undefined): SetLog | undefined {
+  return e?.sets
+    .filter((x) => x.done)
+    .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (b.reps ?? 0) - (a.reps ?? 0))[0];
+}

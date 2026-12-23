@@ -1,6 +1,6 @@
 // Zdravotní karta. Jen zápis a zobrazení, nic se nehodnotí ani nediagnostikuje.
-import { all, get, ids, Row } from './store';
-import { today } from './model';
+import { all, get, ids, put, Row, useTable } from './store';
+import { addDays, today } from './model';
 
 export interface Contact { name: string; relation?: string; phone?: string }
 export interface HealthProfile extends Row {
@@ -76,6 +76,11 @@ export const cardMeds = (meds: Med[], d = today()) =>
 export const activeMeds = (meds: Med[], d = today()) => meds.filter((m) => !m.to || m.to >= d);
 
 export const isActive = (r: Restriction, d = today()) => (!r.from || r.from <= d) && (!r.until || r.until >= d);
+
+// Platná omezení pro danou oblast. Trénink a kroky se podle nich ztiší: aplikace nesmí nabízet to, co lékař zakázal.
+export const useRestrictions = (affects?: Restriction['affects'][number], d = today()) =>
+  useTable<Restriction>('restrictions').filter((r) => isActive(r, d) && (!affects || r.affects.includes(affects)));
+export const endRestriction = (r: Restriction) => put('restrictions', { ...r, until: addDays(today(), -1) });
 
 // Jen porovnání s rozmezím, které uvedla laboratoř.
 export const outOfRange = (l: Lab) =>

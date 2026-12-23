@@ -1,24 +1,15 @@
 import { useState } from 'react';
 import { put, remove, uid, useTable, Row } from '../lib/store';
-import { Day, cz, dayOf, saveDay, today } from '../lib/model';
+import { PARTS, cz, partOf } from '../lib/model';
+import { download } from '../lib/backup';
 import { Check, Icon, Sheet } from '../ui';
 import { LockGate, MedicalLinks, RestrictionBanner } from './Medical';
 import { exportHealth } from '../lib/health';
 import { lock, hasLock } from '../lib/lock';
 
-function download(name: string, text: string) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
 export default function Health() {
   const supplements = [...useTable<Row>('supplements')].sort((a, b) => a.order - b.order);
   const tasks = [...useTable<Row>('health_tasks')].sort((a, b) => +!!a.done - +!!b.done || (a.order ?? 99) - (b.order ?? 99));
-  const days = useTable<Day>('days');
-  const day = dayOf(days, today());
   const [edit, setEdit] = useState<Row | null>(null);
   const [sup, setSup] = useState<Row | null>(null);
 
@@ -39,26 +30,16 @@ export default function Health() {
       </section>
 
       <section className="sec">
-        <h2>Suplementy <small>dnes</small></h2>
+        <h2>Suplementy <small>odškrtávají se na Dnes</small></h2>
         <div className="list">
           {supplements.map((s) => (
-            <div key={s.id} style={{ display: 'flex', alignItems: 'center', borderTop: s === supplements[0] ? 0 : '1px solid var(--line)' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                {s.status === 'paused' ? (
-                  <Check off done={false} title={s.name} desc={s.note || 'Pozastaveno'} />
-                ) : (
-                  <Check
-                    title={s.name}
-                    desc={[s.dose, s.time].filter(Boolean).join(', ')}
-                    done={!!day.supplements[s.id]}
-                    onToggle={() => saveDay(day, { supplements: { ...day.supplements, [s.id]: !day.supplements[s.id] } })}
-                  />
-                )}
-              </div>
-              <button className="round" style={{ marginRight: 10, background: 'none' }} aria-label={'Upravit ' + s.name} onClick={() => setSup(s)}>
-                <Icon n="vice" size={20} />
-              </button>
-            </div>
+            <button className={'row' + (s.status === 'paused' ? ' off' : '')} key={s.id} onClick={() => setSup(s)}>
+              <span className="grow">
+                <span className="t">{s.name}</span>
+                <span className="d">{s.status === 'paused' ? s.note || 'Pozastaveno' : [s.dose, s.time].filter(Boolean).join(', ')}</span>
+              </span>
+              <span className="tag">{s.status === 'paused' ? 'pozastaveno' : PARTS.find(([p]) => p === partOf(s))![1].toLowerCase()}</span>
+            </button>
           ))}
         </div>
         <button
@@ -103,7 +84,7 @@ export default function Health() {
         <h2>Export</h2>
         <div className="card">
           <p className="small muted">Zdravotní data (profil, léky, diagnózy, návštěvy, výsledky, omezení, úkoly) jako JSON. Přiložené PDF v něm nejsou.</p>
-          <button className="btn" style={{ marginTop: 10 }} onClick={() => download(`zdravi-karta-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(exportHealth(), null, 1))}>
+          <button className="btn" style={{ marginTop: 10 }} onClick={() => download(`zdravi-karta-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(exportHealth(), null, 1), 'application/json')}>
             Stáhnout zdravotní data (JSON)
           </button>
         </div>
@@ -136,6 +117,12 @@ export default function Health() {
             <input className="inp" value={sup.dose ?? ''} onChange={(e) => setSup({ ...sup, dose: e.target.value })} /></label>
           <label className="field"><span>Kdy</span>
             <input className="inp" value={sup.time ?? ''} onChange={(e) => setSup({ ...sup, time: e.target.value })} /></label>
+          <div className="field">
+            <span>Kde na obrazovce Dnes</span>
+            <div className="chips">
+              {PARTS.map(([p, l]) => <button key={p} className="chip" aria-pressed={partOf(sup) === p} onClick={() => setSup({ ...sup, part: p })}>{l}</button>)}
+            </div>
+          </div>
           <div className="field">
             <span>Stav</span>
             <div className="chips">

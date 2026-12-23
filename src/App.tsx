@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './ui';
-import { importAll, useTable } from './lib/store';
+import { get, importAll, useTable } from './lib/store';
+import { addRest, stopRest, useRest } from './lib/timer';
 import Today from './screens/Today';
 import { TrainingHome, WorkoutDetail, SessionScreen, ExerciseScreen, PlanEditor } from './screens/Training';
 import Metrics from './screens/Metrics';
+import Report from './screens/Report';
+import Symptoms from './screens/Symptoms';
 import Health from './screens/Health';
-import More from './screens/More';
+import More, { HabitsScreen } from './screens/More';
 import {
   DiagnosesScreen, DoctorReport, EmergencyCard, LabsScreen, LockGate, MedsScreen, ProfileScreen, RestrictionsScreen, VisitsScreen,
 } from './screens/Medical';
@@ -18,6 +21,7 @@ const MEDICAL: Record<string, (r: string[]) => JSX.Element> = {
   navstevy: () => <VisitsScreen />,
   vysledky: (r) => <LabsScreen name={r[2] ? decodeURIComponent(r[2]) : undefined} />,
   zprava: () => <DoctorReport />,
+  priznaky: () => <Symptoms />,
 };
 
 const TABS = [
@@ -78,8 +82,50 @@ function Welcome() {
   );
 }
 
+// Pauza mezi sériemi: běží nad celou aplikací, i když si mezitím otevřeš techniku cviku.
+function RestTimer({ nav }: { nav: boolean }) {
+  const left = useRest();
+  if (!left) return null;
+  return (
+    <div className={'timer' + (nav ? '' : ' low')} role="timer" aria-label="Pauza">
+      <div>
+        <b>{Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}<small>pauza</small></b>
+        <button className="btn" onClick={() => addRest(30)}>+30 s</button>
+        <button className="btn" onClick={stopRest}>Přeskočit</button>
+      </div>
+    </div>
+  );
+}
+
+function Notices() {
+  const [update, setUpdate] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const u = () => setUpdate(true), f = () => setFailed(true);
+    addEventListener('zdravi-nova-verze', u);
+    addEventListener('zdravi-chyba-zapisu', f);
+    return () => { removeEventListener('zdravi-nova-verze', u); removeEventListener('zdravi-chyba-zapisu', f); };
+  }, []);
+  if (failed)
+    return (
+      <div className="tip bad" role="alert">
+        <span className="grow">Poslední zápis se do telefonu neuložil. Zkontroluj volné místo, načti aplikaci znovu a zapiš ho ještě jednou.</span>
+        <button className="btn sm" onClick={() => location.reload()}>Načíst</button>
+      </div>
+    );
+  if (update)
+    return (
+      <div className="tip" role="status">
+        <span className="grow">Je tu nová verze aplikace.</span>
+        <button className="btn sm" onClick={() => location.reload()}>Načíst</button>
+      </div>
+    );
+  return null;
+}
+
 export default function App() {
   const r = useRoute();
+  useTable('sessions');
   const profiles = useTable('profiles');
   if (!profiles.length) return <Welcome />;
 
@@ -90,19 +136,23 @@ export default function App() {
   if (tab === 'zdravi' && r[1] && MEDICAL[r[1]]) screen = <LockGate>{MEDICAL[r[1]](r)}</LockGate>;
   else if (tab === 'trenink') {
     if (r[1] === 'w' && r[2]) screen = <WorkoutDetail id={r[2]} />;
-    else if (r[1] === 's' && r[2]) screen = <SessionScreen id={r[2]} />;
+    else if (r[1] === 's' && r[2]) screen = <SessionScreen key={r[2]} id={r[2]} />;
     else if (r[1] === 'c' && r[2]) screen = <ExerciseScreen id={r[2]} />;
     else if (r[1] === 'upravit' && r[2]) screen = <PlanEditor id={r[2]} />;
     else screen = <TrainingHome />;
-  } else if (tab === 'metriky') screen = <Metrics />;
+  } else if (tab === 'metriky') screen = r[1] === 'souhrn' ? <Report /> : <Metrics />;
   else if (tab === 'zdravi') screen = <Health />;
-  else if (tab === 'vice') screen = <More />;
+  else if (tab === 'vice') screen = r[1] === 'navyky' ? <HabitsScreen /> : <More />;
   else screen = <Today />;
 
+  // Při rozdělaném tréninku spodní lišta zmizí: víc místa a žádný překlik.
+  const s = tab === 'trenink' && r[1] === 's' ? get('sessions', r[2]) : undefined;
+  const nav = !(s && !s.finished_at);
   return (
     <>
-      <main className="app">{screen}</main>
-      <nav className="nav" aria-label="Hlavní">
+      <main className="app"><Notices />{screen}</main>
+      <RestTimer nav={nav} />
+      {nav && <nav className="nav" aria-label="Hlavní">
         <div>
           {TABS.map(([id, label]) => (
             <a key={id} href={'#/' + id} aria-current={tab === id ? 'page' : undefined}>
@@ -111,7 +161,7 @@ export default function App() {
             </a>
           ))}
         </div>
-      </nav>
+      </nav>}
     </>
   );
 }

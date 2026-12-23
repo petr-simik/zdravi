@@ -44,6 +44,7 @@ function open(): Promise<IDBDatabase> {
     r.onsuccess = () => {
       // Nová verze aplikace v jiném okně: tohle zavřít a načíst znovu, ať upgrade neuvázne.
       r.result.onversionchange = () => { r.result.close(); location.reload(); };
+      r.result.onclose = () => { db = null; }; // iPhone umí spojení na pozadí ukončit
       res(r.result);
     };
     r.onerror = () => rej(r.error);
@@ -93,8 +94,26 @@ export function get<T extends Row = Row>(table: string, id: string): T | undefin
   return r && !r.deleted ? (r as T) : undefined;
 }
 
-function persist(table: string, row: Row) {
-  db?.transaction(STORE, 'readwrite').objectStore(STORE).put({ key: table + '/' + row.id, table, row });
+// Zápis na disk. Když telefon spojení s databází mezitím zavřel, otevře se znovu a zkusí se to ještě jednou.
+// Nepovedený zápis se nesmí ztratit potichu: App na událost ukáže varování.
+async function persist(table: string, row: Row, retry = true): Promise<void> {
+  if (typeof indexedDB === 'undefined') return; // testy v Node
+  try {
+    db ??= await open();
+    await new Promise<void>((res, rej) => {
+      const t = db!.transaction(STORE, 'readwrite');
+      t.objectStore(STORE).put({ key: table + '/' + row.id, table, row });
+      t.oncomplete = () => res();
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+  } catch (e) {
+    if (retry) {
+      db = null;
+      return persist(table, tableMap(table).get(row.id) ?? row, false);
+    }
+    console.error('Zápis se nepovedl', e);
+    dispatchEvent(new Event('zdravi-chyba-zapisu'));
+  }
 }
 
 export function put<T extends Row>(table: string, row: T): T {
@@ -136,16 +155,25 @@ export function exportAll() {
 }
 
 // Seed i záloha mají stejný tvar. "me" a "home" se nahradí místním uživatelem a domácností.
+// Záloha z jiného telefonu nese cizí user_id, i v id řádků (profil, dny): všechno se převede na místního
+// uživatele, jinak by se po obnovení nenašel profil, rozcvička ani dny.
 // merge: true = jen doplnit chybějící řádky, nic existujícího nepřepsat (odškrtnuté úkoly zůstanou).
 export function importAll(dump: { merge?: boolean; tables: Record<string, Row[]> }) {
   const me = ids();
+  const foreign = new Set<string>(['me']);
+  for (const p of dump.tables.profiles ?? []) foreign.add(p.id);
+  for (const rows of Object.values(dump.tables)) for (const r of rows) if (r.user_id) foreign.add(r.user_id);
+  const local = (id: string) => {
+    if (foreign.has(id)) return me.user_id;
+    const i = id.indexOf(':');
+    return i > 0 && foreign.has(id.slice(0, i)) ? me.user_id + id.slice(i) : id;
+  };
   let added = 0, skipped = 0;
   for (const [table, rows] of Object.entries(dump.tables)) {
-    for (const row of rows) {
-      const r = { ...row };
-      if (!r.user_id || r.user_id === 'me') r.user_id = me.user_id;
-      if (r.household_id === 'home') r.household_id = me.household_id;
-      if (r.id === 'me') r.id = me.user_id;
+    // Kdyby po převodu dva řádky splynuly, vyhraje ten s víc údaji.
+    for (const row of [...rows].sort((a, b) => Object.keys(a).length - Object.keys(b).length)) {
+      const r = { ...row, id: local(row.id), user_id: me.user_id };
+      if (r.household_id) r.household_id = me.household_id;
       if (dump.merge && data.get(table)?.has(r.id)) { skipped++; continue; }
       put(table, r);
       added++;
@@ -188,4 +216,5 @@ export async function wipe() {
   cache.clear();
   localStorage.removeItem('zdravi.ids');
   localStorage.removeItem('zdravi.lock');
+  localStorage.removeItem('zdravi.zaloha');
 }

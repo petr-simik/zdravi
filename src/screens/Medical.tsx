@@ -1,10 +1,11 @@
 import { ReactNode, useEffect, useState } from 'react';
 import { deleteFile, getFile, ids, put, putFile, remove, uid, useTable, Row } from '../lib/store';
-import { cz, today } from '../lib/model';
+import { Day, Metric, addDays, cz, num, plural, today } from '../lib/model';
 import {
   Contact, Diagnosis, HealthProfile, Lab, Med, MED_KIND, Restriction, Visit,
-  activeMeds, cardMeds, isActive, labValue, outOfRange, parseLabs, rangeText,
+  activeMeds, cardMeds, endRestriction, isActive, labValue, outOfRange, parseLabs, rangeText, useRestrictions,
 } from '../lib/health';
+import { SYMPTOMS, mean, symptomPoints } from '../lib/summary';
 import { hasBio, unlockBio, unlockPin, useUnlocked } from '../lib/lock';
 import { Chart, Icon, Sheet, go } from '../ui';
 
@@ -26,23 +27,42 @@ const Top = ({ title, sub, children }: { title: string; sub?: string; children?:
 );
 
 // ---------- omezení od lékaře ----------
+// Krátký řádek s platným omezením. Detail se rozbalí klepnutím; za zámkem je jen počet, text je zdravotní údaj.
 export function RestrictionBanner({ affects }: { affects?: Restriction['affects'][number] }) {
-  const list = useTable<Restriction>('restrictions').filter((r) => isActive(r) && (!affects || r.affects.includes(affects)));
+  const order = (r: Restriction) => (r.affects.includes('training') ? 0 : 1);
+  const list = useRestrictions(affects).sort((a, b) => order(a) - order(b));
+  const ok = useUnlocked();
+  const [open, setOpen] = useState(false);
   if (!list.length) return null;
+  if (!ok)
+    return (
+      <a className="alert" href="#/zdravi/omezeni">
+        <Icon n="alert" size={22} />
+        <span className="grow"><b>{plural(list.length, 'platné omezení', 'platná omezení', 'platných omezení')} od lékaře</b></span>
+        <Icon n="lock" size={20} />
+      </a>
+    );
   return (
     <div className="alert" role="status">
-      <Icon n="alert" size={22} />
-      <div>
-        {list.map((r) => (
-          <p key={r.id}>
-            <b>{r.text}</b>
-            <span className="small">
-              {r.source ? ` Podle: ${r.source}.` : ''}
-              {r.until ? ` Do ${czY(r.until)}.` : ' Do odvolání.'}
-            </span>
+      <button className="alert-h" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon n="alert" size={22} />
+        <span className="grow">
+          <b>{list[0].text}</b>
+          {!open && list.length > 1 && <span className="small"> a ještě {list.length - 1}</span>}
+        </span>
+        <Icon n={open ? 'up' : 'down'} size={20} />
+      </button>
+      {open && list.map((r, i) => (
+        <div className="alert-i" key={r.id}>
+          <p className="small">
+            {i > 0 && <><b>{r.text}</b><br /></>}
+            {[r.source && 'Podle: ' + r.source, r.from && 'od ' + czY(r.from), r.until ? 'do ' + czY(r.until) : 'do odvolání'].filter(Boolean).join(', ')}
           </p>
-        ))}
-      </div>
+          <button className="btn sm" onClick={() => {
+            if (confirm(`Ukončit omezení „${r.text}“? Zruš ho, až když to lékař potvrdí. Najdeš ho pak mezi skončenými.`)) endRestriction(r);
+          }}>Už neplatí</button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -104,6 +124,7 @@ export function MedicalLinks() {
     ['leky', 'Léky', `${activeMeds(meds).length} aktuálních`],
     ['omezeni', 'Omezení od lékaře', `${restr.filter((r) => isActive(r)).length} platných`],
     ['diagnozy', 'Diagnózy a problémy', `${diag.filter((d) => d.status === 'open').length} se řeší`],
+    ['priznaky', 'Příznaky v čase', 'zahlenění, bolest, svěžest z denních zápisů'],
     ['navstevy', 'Návštěvy a zprávy', visits.length ? `poslední ${czY([...visits].sort((a, b) => b.date.localeCompare(a.date))[0].date)}` : 'zatím nic'],
     ['vysledky', 'Laboratorní výsledky', lastLab ? `poslední odběr ${czY(lastLab.date)}` : 'zatím nic'],
     ['zprava', 'Zpráva pro lékaře', 'léky, alergie, diagnózy, výsledky, tisk do PDF'],
@@ -264,7 +285,7 @@ export function MedsScreen() {
       <span className="grow">
         <span className="t">{m.name}</span>
         <span className="d" style={{ display: 'block' }}>
-          {[m.dose, MED_KIND[m.kind], m.from && 'od ' + czY(m.from), m.to && 'do ' + czY(m.to)].filter(Boolean).join(', ')}
+          {[m.dose, MED_KIND[m.kind], m.from && 'od ' + czY(m.from), m.to ? 'do ' + czY(m.to) : m.kind === 'temp' && 'konec nezadaný'].filter(Boolean).join(', ')}
         </span>
       </span>
       {cardMeds([m]).length > 0 && <span className="tag">na kartě</span>}
@@ -275,6 +296,9 @@ export function MedsScreen() {
       <Back />
       <Top title="Léky" sub="Dočasné léky po datu „do“ samy zmizí z nouzové karty." />
       {cur.length === 0 && <div className="card empty">Žádné aktuální léky.</div>}
+      {cur.some((m) => m.kind === 'temp' && !m.to) && (
+        <p className="note" style={{ margin: '0 0 10px' }}>Dočasný lék bez data „do“ zůstává na nouzové kartě. Až ho dobereš, otevři ho a konec doplň.</p>
+      )}
       <div className="list">{cur.map(item)}</div>
       <button className="btn ghost wide" style={{ marginTop: 10 }} onClick={() => setEdit({ id: uid(), name: '', kind: 'temp', from: today(), isNew: true })}>
         <Icon n="plus" size={20} /> Přidat lék
@@ -316,11 +340,11 @@ export function RestrictionsScreen() {
   return (
     <>
       <Back />
-      <Top title="Omezení" sub="Ukazují se jako upozornění na obrazovce Dnes a u tréninku. Nic neblokují." />
+      <Top title="Omezení" sub="Ukazují se na obrazovce Dnes a u tréninku." />
       {act.length === 0 && <div className="card empty">Žádné platné omezení.</div>}
       <div className="list">{act.map(item)}</div>
       {act.length > 0 && (
-        <p className="muted small" style={{ marginTop: 8 }}>Až lékař omezení zruší, otevři ho a nastav „Do“ na dnešek.</p>
+        <p className="muted small" style={{ marginTop: 8 }}>Dokud platí omezení tréninku, aplikace trénink nenabízí a neradí přidávat. Až ho lékař zruší, otevři ho a nastav „Do“, nebo na Dnes klepni na „Už neplatí“.</p>
       )}
       <button className="btn ghost wide" style={{ marginTop: 10 }} onClick={() => setEdit({ id: uid(), text: '', from: today(), affects: ['training'], isNew: true })}>
         <Icon n="plus" size={20} /> Přidat omezení
@@ -625,6 +649,14 @@ export function DoctorReport() {
   const diag = useTable<Diagnosis>('diagnoses').filter((d) => d.status === 'open');
   const supps = useTable<Row>('supplements');
   const labs = useTable<Lab>('labs');
+  const days = useTable<Day>('days');
+  const metrics = useTable<Metric>('metrics');
+  const from = addDays(today(), -29);
+  const symptoms = SYMPTOMS.map((s) => ({ ...s, v: symptomPoints(days, s.id, from, today()).map((x) => x.y) })).filter((s) => s.v.length);
+  const avgOf = (t: string) => mean(metrics.filter((m) => m.type === t && m.date >= from).map((m) => m.value));
+  const body = ([['weight', 'váha', 'kg'], ['sleep_h', 'spánek', 'h'], ['wakeups', 'probuzení', '×'], ['rhr', 'klidový tep', '/min']] as const)
+    .map(([t, l, u]) => { const v = avgOf(t); return v == null ? '' : `${l} ${num(v)} ${u}`; }).filter(Boolean);
+  const limits = useRestrictions();
   const lastDate = [...labs].sort((a, b) => b.date.localeCompare(a.date))[0]?.date;
   const last = labs.filter((l) => l.date === lastDate).sort((a, b) => +outOfRange(b) - +outOfRange(a) || a.name.localeCompare(b.name, 'cs'));
   return (
@@ -653,6 +685,19 @@ export function DoctorReport() {
         {supps.length > 0 && <p className="small">Doplňky: {supps.map((s) => `${s.name}${s.dose ? ' ' + s.dose : ''}${s.status === 'paused' ? ' (pozastaveno)' : ''}`).join(', ')}.</p>}
         <h2>Řešené problémy</h2>
         <ul>{diag.map((d) => <li key={d.id}>{d.date ? czY(d.date) + ': ' : ''}{d.text}{d.note ? `. ${d.note}` : ''}</li>)}</ul>
+        {limits.length > 0 && <p className="small">Platná omezení: {limits.map((r) => r.text).join('; ')}.</p>}
+        {(symptoms.length > 0 || body.length > 0) && (
+          <>
+            <h2>Vlastní zápisy za 30 dní</h2>
+            {symptoms.length > 0 && (
+              <table>
+                <thead><tr><th>Příznak</th><th>Průměr</th><th>Rozmezí</th><th>Zapsaných dní</th></tr></thead>
+                <tbody>{symptoms.map((s) => <tr key={s.id}><td>{s.name} ({s.range[0]}-10)</td><td>{num(mean(s.v))}</td><td>{Math.min(...s.v)}-{Math.max(...s.v)}</td><td>{s.v.length}</td></tr>)}</tbody>
+              </table>
+            )}
+            {body.length > 0 && <p className="small">Průměry: {body.join(', ')}.</p>}
+          </>
+        )}
         {p?.surgeries && <><h2>Operace a úrazy</h2><p>{p.surgeries}</p></>}
         {p?.history && <><h2>Anamnéza</h2><p style={{ whiteSpace: 'pre-line' }}>{p.history}</p></>}
         {last.length > 0 && (

@@ -9,6 +9,7 @@ Data se ukládají jen v zařízení (IndexedDB). V repozitáři nejsou žádná
 ```bash
 npm install
 npm run dev
+npm test
 ```
 
 Push na `main` aplikaci sestaví a nasadí na GitHub Pages.

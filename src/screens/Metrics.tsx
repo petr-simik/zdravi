@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { put, useTable } from '../lib/store';
 import { Metric, Phase, addDays, currentPhase, cz, num, stepTarget, today } from '../lib/model';
+import { useRestrictions } from '../lib/health';
 import { Chart, Icon, Num, Sheet } from '../ui';
 import { setMetric } from './Today';
 
-const TYPES: { id: string; name: string; unit: string; group: string; digits?: number; hint?: string }[] = [
-  { id: 'weight', name: 'Váha', unit: 'kg', group: 'Tělo', hint: 'Ráno, týdenní průměr' },
-  { id: 'waist', name: 'Obvod pasu', unit: 'cm', group: 'Tělo' },
-  { id: 'steps', name: 'Kroky', unit: 'kroků', group: 'Tělo', digits: 0 },
-  { id: 'sleep_h', name: 'Délka spánku', unit: 'h', group: 'Spánek' },
-  { id: 'wakeups', name: 'Probuzení', unit: '×', group: 'Spánek', digits: 0 },
-  { id: 'rhr', name: 'Klidový tep', unit: 'tepů', group: 'Spánek', digits: 0 },
+const TYPES: { id: string; name: string; unit: string; group: string; digits?: number; hint?: string; range?: [number, number] }[] = [
+  { id: 'weight', name: 'Váha', unit: 'kg', group: 'Tělo', hint: 'Ráno, po probuzení. Dlaždice ukazuje průměr 7 dní.', range: [30, 300] },
+  { id: 'waist', name: 'Obvod pasu', unit: 'cm', group: 'Tělo', range: [40, 200] },
+  { id: 'steps', name: 'Kroky', unit: 'kroků', group: 'Tělo', digits: 0, range: [0, 200000] },
+  { id: 'sleep_h', name: 'Délka spánku', unit: 'h', group: 'Spánek', range: [0, 24] },
+  { id: 'wakeups', name: 'Probuzení', unit: '×', group: 'Spánek', digits: 0, range: [0, 50] },
+  { id: 'rhr', name: 'Klidový tep', unit: 'tepů', group: 'Spánek', digits: 0, range: [20, 200] },
   { id: 'side_plank', name: 'Boční plank', unit: 's', group: 'Testy jednou za 4 týdny', digits: 0 },
   { id: 'hang', name: 'Vis na hrazdě', unit: 's', group: 'Testy jednou za 4 týdny', digits: 0 },
 ];
@@ -31,13 +32,18 @@ export default function Metrics() {
   const groups = [...new Set(TYPES.map((t) => t.group))];
   const cur = TYPES.find((t) => t.id === open);
   const curList = open ? of(open) : [];
-  const target = open === 'steps' ? stepTarget(currentPhase(phases)) : undefined;
+  const noSteps = useRestrictions('steps').length > 0;
+  const target = open === 'steps' && !noSteps ? stepTarget(currentPhase(phases)) : undefined;
 
   return (
     <>
       <header className="top">
         <h1 className="plain">Metriky</h1>
       </header>
+      <a className="tip" href="#/metriky/souhrn" style={{ margin: '0 0 18px' }}>
+        <span className="grow">Souhrn za období ke zkopírování</span>
+        <Icon n="next" size={20} />
+      </a>
       {groups.map((g) => (
         <section className="sec" key={g} style={g === groups[0] ? { marginTop: 0 } : undefined}>
           <h2>{g}</h2>
@@ -68,7 +74,7 @@ export default function Metrics() {
         </section>
       ))}
       <p className="muted small" style={{ marginTop: 18 }}>
-        Fotky postavy a import z hodinek přibudou v další fázi.
+        Příznaky z ranního a večerního zápisu najdeš v záložce Zdraví.
       </p>
 
       {cur && (
@@ -81,7 +87,7 @@ export default function Metrics() {
             </label>
             <label className="field">
               <span>Hodnota ({cur.unit})</span>
-              <Num value={val} label={cur.name} onChange={setVal} />
+              <Num value={val} label={cur.name} range={cur.range} onChange={setVal} />
             </label>
           </div>
           <button

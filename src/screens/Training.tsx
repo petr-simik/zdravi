@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { get, ids, put, remove, uid, useTable } from '../lib/store';
 import {
-  DNY, Entry, Exercise, Phase, PlanItem, Session, SetLog, Workout,
-  cz, currentPhase, lastEntry, makeEntry, num, progression, repsLabel, startSession, targetRpe, today,
+  DNY, Entry, Exercise, GAP_DAYS, Phase, PlanItem, Session, SetLog, Workout,
+  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsLabel, setText, startSession, targetRpe, topSet,
 } from '../lib/model';
-import { Chart, Icon, Num, Sheet, go } from '../ui';
+import { useRestrictions } from '../lib/health';
+import { startRest, stopRest, useWakeLock } from '../lib/timer';
+import { Chart, Icon, Num, Scale, Sheet, go } from '../ui';
 import { RestrictionBanner } from './Medical';
 
 const Back = ({ to = '#/trenink', label = 'Trénink' }) => (
@@ -14,18 +16,9 @@ const Back = ({ to = '#/trenink', label = 'Trénink' }) => (
   </a>
 );
 
-function ExImg({ ex }: { ex?: Exercise }) {
-  return ex?.image ? (
-    <img className="ex-img" src={ex.image} alt="" loading="lazy" />
-  ) : (
-    <span className="ex-img" aria-hidden="true">
-      <Icon n="trenink" size={26} />
-    </span>
-  );
-}
-
-const setText = (s: SetLog, unit: string) =>
-  `${s.weight ? num(s.weight) + ' kg × ' : ''}${s.reps ?? '-'}${unit === 'op' ? '' : ' ' + unit}`;
+const ExImg = ({ ex }: { ex?: Exercise }) => (ex?.image ? <img className="ex-img" src={ex.image} alt="" loading="lazy" /> : null);
+const doneSets = (e: Entry) => e.sets.filter((x) => x.done).length;
+const isDone = (e: Entry) => e.sets.length > 0 && doneSets(e) === e.sets.length;
 
 // ---------- přehled ----------
 export function TrainingHome() {
@@ -50,7 +43,7 @@ export function TrainingHome() {
             <span className="grow">
               <span className="t">{w.name}</span>
               <span className="d" style={{ display: 'block' }}>
-                {DNY[w.weekday - 1]}, {w.items.length} cviků{w.optional ? ', volitelný' : ''}
+                {DNY[w.weekday - 1]}, {plural(w.items.length, 'cvik', 'cviky', 'cviků')}{w.optional ? ', volitelný' : ''}
               </span>
             </span>
             <Icon n="next" size={20} />
@@ -87,7 +80,7 @@ export function TrainingHome() {
                 <span className="grow">
                   <span className="t">Trénink {s.code}, {cz(s.date)}</span>
                   <span className="d" style={{ display: 'block' }}>
-                    {s.entries.reduce((n, e) => n + e.sets.filter((x) => x.done).length, 0)} sérií
+                    {plural(s.entries.reduce((n, e) => n + doneSets(e), 0), 'série', 'série', 'sérií')}
                     {s.finished_at ? '' : ', nedokončený'}
                   </span>
                 </span>
@@ -106,6 +99,7 @@ export function WorkoutDetail({ id }: { id: string }) {
   const w = useTable<Workout>('workouts').find((x) => x.id === id);
   const exercises = useTable<Exercise>('exercises');
   const phases = useTable<Phase>('phases');
+  const restricted = useRestrictions('training').length > 0;
   if (!w) return <Back />;
   const rpe = targetRpe(currentPhase(phases));
   return (
@@ -136,8 +130,8 @@ export function WorkoutDetail({ id }: { id: string }) {
         })}
       </div>
       <div className="btns" style={{ marginTop: 14 }}>
-        <button className="btn pri" style={{ flex: 1 }} disabled={!w.items.length} onClick={() => go('#/trenink/s/' + startSession(w).id)}>
-          Začít trénink
+        <button className={'btn ' + (restricted ? 'ghost' : 'pri')} style={{ flex: 1 }} disabled={!w.items.length} onClick={() => go('#/trenink/s/' + startSession(w).id)}>
+          {restricted ? 'Přesto začít' : 'Začít trénink'}
         </button>
         <a className="btn" href={'#/trenink/upravit/' + w.id} style={{ textDecoration: 'none', color: 'inherit' }}>Upravit plán</a>
       </div>
@@ -149,173 +143,252 @@ export function WorkoutDetail({ id }: { id: string }) {
 export function SessionScreen({ id }: { id: string }) {
   const s = useTable<Session>('sessions').find((x) => x.id === id);
   const exercises = useTable<Exercise>('exercises');
+  const workouts = useTable<Workout>('workouts');
   const phases = useTable<Phase>('phases');
+  const restricted = useRestrictions('training', s?.date).length > 0;
   const profile = get('profiles', ids().user_id);
   const rest: number = profile?.training?.rest_s ?? 90;
   const painOk: number = profile?.training?.pain_ok ?? 3;
-  const [until, setUntil] = useState(0);
-  const [now, setNow] = useState(Date.now());
-  const [pain, setPain] = useState<{ i: number; v: number; saved?: boolean } | null>(null);
-
+  const warmup: string[] = profile?.training?.warmup ?? [];
+  const live = !!s && !s.finished_at;
+  // Otevřený je vždy jeden cvik, ten první nedokončený. -1 = rozcvička, null = nic.
+  const [cur, setCur] = useState<number | null>(() => {
+    if (!s || s.finished_at) return null;
+    if (warmup.length && !s.entries.some(doneSets) && (s.warmup?.length ?? 0) < warmup.length) return -1;
+    return s.entries.findIndex((e) => !isDone(e));
+  });
+  const [pain, setPain] = useState<{ i: number; v: number | undefined } | null>(null);
+  const [end, setEnd] = useState(false);
+  const box = useRef<HTMLElement>(null);
+  const moved = useRef(false);
+  useWakeLock(live);
   useEffect(() => {
-    if (!until) return;
-    const t = setInterval(() => {
-      setNow(Date.now());
-      if (Date.now() >= until) {
-        setUntil(0);
-        navigator.vibrate?.([200, 100, 200]);
-      }
-    }, 250);
-    return () => clearInterval(t);
-  }, [until]);
+    // Po dokončení cviku posuň další na obrazovku.
+    if (moved.current) box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    moved.current = false;
+  }, [cur]);
 
   if (!s) return <Back />;
-  const rpe = targetRpe(currentPhase(phases), s.date);
+  const w = workouts.find((x) => x.id === s.workout_id);
+  const gap = gapDays(s.date, s.id);
+  const easy = gap != null && gap >= GAP_DAYS;
+  const rpe = easy ? easyRpe() : targetRpe(currentPhase(phases, s.date), s.date);
   const exOf = (eid: string) => exercises.find((e) => e.id === eid);
-  const save = (entries: Entry[], extra: object = {}) => put('sessions', { ...s, entries, ...extra });
+  const nameOf = (eid: string) => exOf(eid)?.name ?? eid;
+  const save = (entries: Entry[], extra: Partial<Session> = {}) => put<Session>('sessions', { ...s, entries, ...extra });
   const setSet = (ei: number, si: number, patch: Partial<SetLog>) =>
     save(s.entries.map((e, i) => (i !== ei ? e : { ...e, sets: e.sets.map((x, j) => (j === si ? { ...x, ...patch } : x)) })));
   const total = s.entries.reduce((n, e) => n + e.sets.length, 0);
-  const done = s.entries.reduce((n, e) => n + e.sets.filter((x) => x.done).length, 0);
-  const left = Math.max(0, Math.ceil((until - now) / 1000));
+  const done = s.entries.reduce((n, e) => n + doneSets(e), 0);
+  const move = (i: number | null) => { moved.current = true; setCur(i); };
+  const next = (entries: Entry[], from: number) => {
+    const order = [...entries.keys()].map((k) => (from + k) % entries.length);
+    return order.find((k) => !isDone(entries[k])) ?? null;
+  };
+
+  const tick = (ei: number, si: number) => {
+    const e = s.entries[ei];
+    const x = e.sets[si];
+    const on = !x.done;
+    // Hotová série: doplň počet a přenes váhu do dalších prázdných sérií.
+    const entries = s.entries.map((y, i) => i !== ei ? y : {
+      ...y,
+      sets: y.sets.map((z, j) =>
+        j === si ? { ...z, done: on, reps: z.reps ?? (on ? e.target.reps_max : null) }
+        : on && j > si && !z.done && z.weight == null ? { ...z, weight: x.weight } : z),
+    });
+    save(entries);
+    if (!on || !live) return;
+    if (entries.every(isDone)) stopRest();
+    else startRest(rest);
+  };
+  const setRpe = (ei: number, si: number, v: number) => {
+    const entries = s.entries.map((e, i) => (i !== ei ? e : { ...e, sets: e.sets.map((x, j) => (j === si ? { ...x, rpe: v } : x)) }));
+    save(entries);
+    if (live && isDone(entries[ei])) move(next(entries, ei));
+  };
+  const cancel = () => {
+    if (confirm(done ? 'Zahodit tenhle trénink i se zapsanými sériemi? Nejde to vrátit.' : 'Zrušit trénink? Nic se nezapíše.')) {
+      stopRest();
+      remove('sessions', s.id);
+      go('#/dnes');
+    }
+  };
+  const finish = () => {
+    stopRest();
+    save(s.entries, { finished_at: new Date().toISOString() });
+    setEnd(false);
+    setCur(null);
+    scrollTo(0, 0);
+  };
 
   return (
     <>
-      <Back />
+      <Back to={live ? '#/dnes' : '#/trenink'} label={live ? 'Dnes' : 'Trénink'} />
       <header className="top">
         <div>
           <h1 className="plain">Trénink {s.code}</h1>
-          <p className="sub">
-            {cz(s.date)}, {done} z {total} sérií, cílové RPE {rpe}
-          </p>
+          <p className="sub">{[w?.name, cz(s.date)].filter(Boolean).join(', ')}</p>
         </div>
       </header>
-      {!s.finished_at && <RestrictionBanner affects="training" />}
+      {live ? (
+        <div className="prog" role="status">
+          <span>{done} z {plural(total, 'série', 'sérií', 'sérií')}</span>
+          <span>cílové RPE {rpe}</span>
+          <i style={{ transform: `scaleX(${total ? done / total : 0})` }} />
+        </div>
+      ) : (
+        <Summary s={s} nameOf={nameOf} />
+      )}
+      {live && <RestrictionBanner affects="training" />}
+      {live && easy && !restricted && (
+        <p className="note">Poslední trénink před {gap} dny. Začni lehčeji, než je předvyplněno. Předvyplněné váhy jsou z minula.</p>
+      )}
+
+      {live && warmup.length > 0 && (
+        <section className={'part' + (cur === -1 ? ' open' : '')} ref={cur === -1 ? box : undefined}>
+          <button className="part-h" aria-expanded={cur === -1} onClick={() => setCur(cur === -1 ? null : -1)}>
+            <span className="grow"><h2>Rozcvička</h2><span className="muted small">asi 10 minut</span></span>
+            <span className={'tag' + ((s.warmup?.length ?? 0) >= warmup.length ? ' go' : '')}>{s.warmup?.length ?? 0} z {warmup.length}</span>
+            <Icon n={cur === -1 ? 'up' : 'down'} size={20} />
+          </button>
+          {cur === -1 && (
+            <div className="part-b">
+              <div className="checks">
+                {warmup.map((x) => {
+                  const on = s.warmup?.includes(x) ?? false;
+                  return (
+                    <button key={x} className={'row' + (on ? ' is-done' : '')} role="checkbox" aria-checked={on} onClick={() => {
+                      const list = on ? s.warmup!.filter((y) => y !== x) : [...(s.warmup ?? []), x];
+                      save(s.entries, { warmup: list });
+                      if (list.length === warmup.length) move(next(s.entries, 0));
+                    }}>
+                      <span className="box"><Icon n="check" size={18} /></span>
+                      <span className="grow t">{x}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button className="btn wide" onClick={() => move(next(s.entries, 0))}>Na první cvik</button>
+            </div>
+          )}
+        </section>
+      )}
 
       {s.entries.map((e, ei) => {
         const ex = exOf(e.exercise_id);
-        const prev = lastEntry(e.exercise_id, s.id);
+        const log = lastLog(e.exercise_id, s);
+        const prev = log?.entry;
         const unit = e.target.unit;
+        const open = cur === ei;
+        const full = isDone(e);
+        const rada = live && !restricted ? advice(prev, log ? diffDays(log.session.date, s.date) : null, painOk) : undefined;
+        const tip = easy && rada?.kind !== 'easy' ? undefined : rada; // pauzu už hlásí poznámka nahoře
+        const ask = e.sets.findIndex((x) => x.done && x.rpe == null);
+        const first = e.sets.findIndex((x) => !x.done);
         return (
-          <article className="ex" key={ei}>
-            <div className="ex-head">
-              <ExImg ex={ex} />
-              <div style={{ flex: 1, minWidth: 0 }}>
+          <article className={'ex' + (open ? ' open' : '')} key={ei} ref={open ? box : undefined}>
+            <button className="ex-head" aria-expanded={open} onClick={() => setCur(open ? null : ei)}>
+              <span className={'ex-n' + (full ? ' ok' : '')}>{full ? <Icon n="check" size={20} /> : `${doneSets(e)}/${e.sets.length}`}</span>
+              <span className="grow">
                 <h3>{ex?.name ?? e.exercise_id}</h3>
-                <p className="muted small">
-                  {repsLabel(e.target)}
-                  {e.original_id ? `, náhrada za ${exOf(e.original_id)?.name ?? ''}` : e.target.start && !prev ? ', ' + e.target.start : ''}
-                </p>
-              </div>
-              <a className="round" href={'#/trenink/c/' + e.exercise_id} aria-label={'Technika a historie: ' + (ex?.name ?? '')}>
-                <Icon n="metriky" size={20} />
-              </a>
-            </div>
-            {ex?.note && <p className="note">{ex.note}</p>}
-            {progression(prev) && (
-              <p className="note up">Minule všechny série na horní hranici s RPE do 7. Zkus přidat 2,5 až 5 kg.</p>
-            )}
-            <div className="sets">
-              <div className="set-h">
-                <span />
-                <span>kg</span>
-                <span>{unit === 'op' ? 'opakování' : unit === 's' ? 'sekundy' : 'metry'}</span>
-                <span>RPE</span>
-                <span />
-              </div>
-              {e.sets.map((x, si) => (
-                <div className={'set' + (x.done ? ' ok' : '')} key={si}>
-                  <span>{si + 1}</span>
-                  <Num value={x.weight} label={`Série ${si + 1}, váha`} placeholder="-" onChange={(v) => setSet(ei, si, { weight: v })} />
-                  <Num value={x.reps} label={`Série ${si + 1}, počet`} placeholder={String(e.target.reps_max)} onChange={(v) => setSet(ei, si, { reps: v })} />
-                  <Num value={x.rpe} label={`Série ${si + 1}, RPE`} placeholder={String(rpe)} onChange={(v) => setSet(ei, si, { rpe: v })} />
-                  <button
-                    className="tick"
-                    aria-pressed={x.done}
-                    aria-label={`Série ${si + 1} hotová`}
-                    onClick={() => {
-                      const on = !x.done;
-                      // Hotová série: doplň počet a přenes váhu do dalších prázdných sérií.
-                      save(s.entries.map((y, i) => i !== ei ? y : {
-                        ...y,
-                        sets: y.sets.map((z, j) =>
-                          j === si ? { ...z, done: on, reps: z.reps ?? (on ? e.target.reps_max : null) }
-                          : on && j > si && !z.done && z.weight == null ? { ...z, weight: x.weight } : z),
-                      }));
-                      if (on && !s.finished_at) { setNow(Date.now()); setUntil(Date.now() + rest * 1000); }
-                    }}
-                  >
-                    <Icon n="check" size={22} />
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="btns" style={{ marginTop: 10 }}>
-              <button className="btn sm ghost" onClick={() => setPain({ i: ei, v: e.pain ?? 4 })}>
-                Bolí{e.pain != null ? ` (${e.pain}/10)` : ''}
-              </button>
-              <button
-                className="btn sm ghost"
-                onClick={() => save(s.entries.map((y, i) => (i !== ei ? y : { ...y, sets: [...y.sets, { ...y.sets[y.sets.length - 1], rpe: null, done: false }] })))}
-              >
-                <Icon n="plus" size={18} /> Série
-              </button>
-              {prev && (
-                <span className="muted small" style={{ alignSelf: 'center' }}>
-                  Minule {prev.sets.filter((x) => x.done).map((x) => setText(x, unit)).join(', ')}
+                <span className="muted small">
+                  {!open && doneSets(e)
+                    ? e.sets.filter((x) => x.done).map((x) => setText(x, unit)).join(', ')
+                    : repsLabel(e.target) + (e.original_id ? `, náhrada za ${nameOf(e.original_id)}` : e.target.start && !prev ? ', ' + e.target.start : '')}
+                  {e.pain != null ? `, bolest ${e.pain}/10` : ''}
                 </span>
-              )}
-            </div>
+              </span>
+              <Icon n={open ? 'up' : 'down'} size={20} />
+            </button>
+            {open && (
+              <>
+                {tip && <p className={'note ' + tip.kind}>{tip.text}</p>}
+                {ex?.note && <p className="note">{ex.note}</p>}
+                {prev && <p className="muted small prev">Minule {prev.sets.filter((x) => x.done).map((x) => setText(x, unit) + (x.rpe ? ` (${num(x.rpe)})` : '')).join(', ')}</p>}
+                <div className="sets">
+                  <div className="set-h">
+                    <span />
+                    <span>kg</span>
+                    <span>{unit === 'op' ? 'opakování' : unit === 's' ? 'sekundy' : 'metry'}</span>
+                    <span>RPE</span>
+                    <span />
+                  </div>
+                  {e.sets.map((x, si) => (
+                    <div className={'set' + (x.done ? ' ok' : si === first ? ' now' : '')} key={si}>
+                      <span>{si + 1}</span>
+                      <Num value={x.weight} label={`Série ${si + 1}, váha`} placeholder="-" range={[0, 500]} onChange={(v) => setSet(ei, si, { weight: v })} />
+                      <Num value={x.reps} label={`Série ${si + 1}, počet`} placeholder={String(e.target.reps_max)} range={[0, 9999]} onChange={(v) => setSet(ei, si, { reps: v })} />
+                      <Num value={x.rpe} label={`Série ${si + 1}, RPE`} placeholder="-" range={[1, 10]} onChange={(v) => setSet(ei, si, { rpe: v })} />
+                      <button className="tick" aria-pressed={x.done} aria-label={`Série ${si + 1} hotová`} onClick={() => tick(ei, si)}>
+                        <Icon n="check" size={22} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {ask >= 0 && (
+                  <div className="rpe" role="group" aria-label={`RPE série ${ask + 1}`}>
+                    <p className="small"><b>{ask + 1}. série: {unit === 'op' ? 'kolik opakování zbývalo v zásobě?' : 'jak těžká byla? 10 je maximum'}</b></p>
+                    <div>
+                      {[[6, '4'], [7, '3'], [8, '2'], [9, '1'], [10, 'nic']].map(([v, l]) => (
+                        <button key={v} aria-label={`RPE ${v}, v zásobě ${l}`} onClick={() => setRpe(ei, ask, v as number)}><b>{unit === 'op' ? l : v}</b><small>RPE{unit === 'op' ? ' ' + v : ''}</small></button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="btns ex-b">
+                  <button className="btn sm ghost" onClick={() => setPain({ i: ei, v: e.pain })}>Bolí</button>
+                  <button className="btn sm ghost" onClick={() => save(s.entries.map((y, i) => (i !== ei ? y : { ...y, sets: [...y.sets, { ...y.sets[y.sets.length - 1], rpe: null, done: false }] })))}>
+                    <Icon n="plus" size={18} /> Série
+                  </button>
+                  {e.sets.length > 1 && !e.sets[e.sets.length - 1].done && (
+                    <button className="btn sm ghost" aria-label="Ubrat poslední sérii" onClick={() => save(s.entries.map((y, i) => (i !== ei ? y : { ...y, sets: y.sets.slice(0, -1) })))}>
+                      <Icon n="minus" size={18} />
+                    </button>
+                  )}
+                  <a className="btn sm ghost" style={{ marginLeft: 'auto' }} href={'#/trenink/c/' + e.exercise_id}>Technika</a>
+                </div>
+              </>
+            )}
           </article>
         );
       })}
 
+      <label className="field">
+        <span>Poznámka k tréninku</span>
+        <textarea className="inp" rows={2} value={s.note ?? ''} onChange={(ev) => save(s.entries, { note: ev.target.value })} />
+      </label>
+
       <div className="btns" style={{ marginTop: 16 }}>
-        {s.finished_at ? (
+        {live ? (
           <>
-            <span className="tag go" style={{ alignSelf: 'center' }}>Dokončeno</span>
-            <button
-              className="btn danger ghost"
-              style={{ marginLeft: 'auto' }}
-              onClick={() => { if (confirm('Smazat tenhle trénink? Nejde to vrátit.')) { remove('sessions', s.id); go('#/trenink'); } }}
-            >
-              Smazat zápis
-            </button>
+            <button className={'btn wide ' + (done === total ? 'pri' : '')} disabled={!done} onClick={() => (done < total ? setEnd(true) : finish())}>Dokončit trénink</button>
+            <button className="btn danger ghost wide" onClick={cancel}>Zrušit trénink</button>
           </>
         ) : (
-          <button
-            className="btn pri wide"
-            onClick={() => { save(s.entries, { finished_at: new Date().toISOString() }); setUntil(0); go('#/dnes'); }}
-          >
-            Dokončit trénink
-          </button>
+          <button className="btn danger ghost wide" onClick={() => { if (confirm('Smazat tenhle trénink? Nejde to vrátit.')) { remove('sessions', s.id); go('#/trenink'); } }}>Smazat zápis</button>
         )}
       </div>
 
-      {until > 0 && (
-        <div className="timer" role="timer" aria-label="Pauza">
-          <div>
-            <b>
-              {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
-              <small>pauza</small>
-            </b>
-            <button className="btn" onClick={() => setUntil(until + 30000)}>+30 s</button>
-            <button className="btn" onClick={() => setUntil(0)}>Přeskočit</button>
+      {end && (
+        <Sheet title="Dokončit dřív?" onClose={() => setEnd(false)}>
+          <p className="muted">Zbývá {plural(total - done, 'série', 'série', 'sérií')}. Neodškrtnuté série se do historie nepočítají.</p>
+          <div className="btns">
+            <button className="btn" onClick={() => setEnd(false)}>Pokračovat</button>
+            <button className="btn pri" onClick={finish}>Dokončit</button>
           </div>
-        </div>
+        </Sheet>
       )}
 
       {pain && (() => {
         const e = s.entries[pain.i];
         const subs = (exOf(e.original_id ?? e.exercise_id)?.substitutes ?? []).filter((x) => x !== e.exercise_id);
+        const over = pain.v != null && pain.v > painOk;
         return (
           <Sheet title="Jak moc to bolí?" onClose={() => setPain(null)}>
-            <p className="muted">{exOf(e.exercise_id)?.name}. Do {painOk}/10 je to v pořádku, nad to cvik nahraď.</p>
-            <label className="field">
-              <span>Bolest <b>{pain.v}/10</b></span>
-              <input type="range" min={0} max={10} value={pain.v} onChange={(ev) => setPain({ ...pain, v: +ev.target.value })} />
-            </label>
-            {pain.v > painOk && (
+            <p className="muted">{nameOf(e.exercise_id)}. Tvoje hranice je {painOk}/10, nad ni cvik nahraď.</p>
+            <Scale label="Bolest" value={pain.v} ends={['nic', 'nejhorší možné']} onChange={(v) => setPain({ ...pain, v })} />
+            {over && (
               <div className="field">
                 <span>Náhrada</span>
                 {subs.length ? (
@@ -326,11 +399,15 @@ export function SessionScreen({ id }: { id: string }) {
                         key={sid}
                         onClick={() => {
                           const orig = e.original_id ?? e.exercise_id;
-                          save(s.entries.map((y, i) => (i !== pain.i ? y : { ...makeEntry({ ...e.target, start: undefined }, sid, orig), pain: pain.v })));
+                          const sub = { ...makeEntry({ ...e.target, start: undefined }, sid, orig), pain: pain.v };
+                          // Už odcvičené série původního cviku zůstanou v zápisu, náhrada přijde za ně.
+                          save(s.entries.flatMap((y, i) => i !== pain.i ? [y]
+                            : doneSets(y) ? [{ ...y, pain: pain.v, sets: y.sets.filter((x) => x.done) }, { ...sub, pain: undefined }] : [sub]));
+                          setCur(doneSets(e) ? pain.i + 1 : pain.i);
                           setPain(null);
                         }}
                       >
-                        <span className="grow t">{exOf(sid)?.name ?? sid}</span>
+                        <span className="grow t">{nameOf(sid)}</span>
                         <Icon n="next" size={20} />
                       </button>
                     ))}
@@ -342,17 +419,38 @@ export function SessionScreen({ id }: { id: string }) {
             )}
             <div className="btns">
               <button className="btn" onClick={() => setPain(null)}>Zavřít</button>
-              <button
-                className="btn pri"
-                onClick={() => { save(s.entries.map((y, i) => (i !== pain.i ? y : { ...y, pain: pain.v }))); setPain(null); }}
-              >
-                Zapsat bolest
+              <button className={'btn ' + (over ? '' : 'pri')} onClick={() => { save(s.entries.map((y, i) => (i !== pain.i ? y : { ...y, pain: pain.v }))); setPain(null); }}>
+                {over ? 'Jen zapsat' : 'Zapsat bolest'}
               </button>
             </div>
           </Sheet>
         );
       })()}
     </>
+  );
+}
+
+// Souhrn dokončeného tréninku: jen čísla a porovnání s předchozím zápisem.
+function Summary({ s, nameOf }: { s: Session; nameOf: (id: string) => string }) {
+  const sets = s.entries.flatMap((e) => e.sets.filter((x) => x.done));
+  const rated = sets.filter((x) => x.rpe != null);
+  const min = s.started_at?.slice(0, 10) === s.finished_at?.slice(0, 10) && s.started_at && s.finished_at
+    ? Math.round((+new Date(s.finished_at) - +new Date(s.started_at)) / 6e4) : null;
+  const moves = s.entries.flatMap((e) => {
+    const a = topSet(lastEntry(e.exercise_id, s)), b = topSet(e);
+    return a?.weight && b?.weight && a.weight !== b.weight ? [`${nameOf(e.exercise_id)}: ${num(a.weight)} na ${num(b.weight)} kg`] : [];
+  });
+  const pains = s.entries.filter((e) => e.pain).map((e) => `${nameOf(e.exercise_id)} ${e.pain}/10`);
+  return (
+    <div className="card sum">
+      <dl>
+        <div><dt>Série</dt><dd>{sets.length}</dd></div>
+        {min != null && min > 0 && min < 300 && <div><dt>Minut</dt><dd>{min}</dd></div>}
+        {rated.length > 0 && <div><dt>Průměrné RPE</dt><dd>{num(rated.reduce((n, x) => n + x.rpe!, 0) / rated.length)}</dd></div>}
+      </dl>
+      {moves.length > 0 && <p><b>Změna váhy proti minule</b><br />{moves.join(', ')}</p>}
+      {pains.length > 0 && <p><b>Bolest</b><br />{pains.join(', ')}</p>}
+    </div>
   );
 }
 
