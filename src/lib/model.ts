@@ -266,3 +266,12 @@ export function topSet(e: Entry | undefined): SetLog | undefined {
     .filter((x) => x.done)
     .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (b.reps ?? 0) - (a.reps ?? 0))[0];
 }
+
+// Součet opakování proti minule. Jen když sedí počet sérií i váha každé z nich, jinak by čísla nešla porovnat.
+export function repsChange(prev: Entry | undefined, e: Entry): [number, number] | undefined {
+  if (!prev || e.target.unit !== 'op') return;
+  const a = prev.sets.filter((s) => s.done), b = e.sets.filter((s) => s.done);
+  if (!b.length || a.length !== b.length || a.some((s, i) => (s.weight ?? 0) !== (b[i].weight ?? 0))) return;
+  const sum = (x: typeof a) => x.reduce((n, s) => n + (s.reps ?? 0), 0);
+  return sum(a) === sum(b) ? undefined : [sum(a), sum(b)];
+}

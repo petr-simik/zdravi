@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { get, ids, put, remove, uid, useTable } from '../lib/store';
 import {
   DNY, Entry, Exercise, GAP_DAYS, Phase, PlanItem, Session, SetLog, Workout,
-  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsLabel, setText, startSession, targetRpe, toRange, today, topSet,
+  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsChange, repsLabel, setText, startSession, targetRpe, toRange, today, topSet,
 } from '../lib/model';
 import { useRestrictions } from '../lib/health';
 import { startRest, stopRest, useWakeLock } from '../lib/timer';
@@ -516,12 +516,9 @@ function Summary({ s, nameOf }: { s: Session; nameOf: (id: string) => string }) 
     const a = topSet(lastEntry(e.exercise_id, s)), b = topSet(e);
     return a?.weight && b?.weight && a.weight !== b.weight ? [`${nameOf(e.exercise_id)}: ${num(a.weight)} na ${num(b.weight)} kg`] : [];
   });
-  // Při stejné váze a stejném počtu sérií: rozdíl v součtu opakování.
   const reps = s.entries.flatMap((e) => {
-    const p = lastEntry(e.exercise_id, s);
-    if (!p || e.target.unit !== 'op' || doneSets(p) !== doneSets(e) || (topSet(p)?.weight ?? 0) !== (topSet(e)?.weight ?? 0)) return [];
-    const sum = (x: Entry) => x.sets.filter((y) => y.done).reduce((n, y) => n + (y.reps ?? 0), 0);
-    return sum(p) !== sum(e) ? [`${nameOf(e.exercise_id)}: ${sum(p)} na ${sum(e)}`] : [];
+    const c = repsChange(lastEntry(e.exercise_id, s), e);
+    return c ? [`${nameOf(e.exercise_id)}: ${c[0]} na ${c[1]}`] : [];
   });
   const pains = s.entries.filter((e) => e.pain).map((e) => `${nameOf(e.exercise_id)} ${e.pain}/10`);
   return (

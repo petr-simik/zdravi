@@ -187,3 +187,13 @@ test('rozsahy opakování: převod a postup opakování, pak váha', () => {
   assert.match(advice(entry({}, { reps: 25, weight: null }), 3, 3, plank).text, /Přidej pár sekund, cíl je 3× 30 s na stranu/);
   assert.equal(repsLabel(now), '3×10-12');
 });
+
+test('změna opakování se počítá jen při stejné váze všech sérií', () => {
+  const { repsChange } = model;
+  const more = entry({}, { reps: 12 });
+  assert.deepEqual(repsChange(entry(), more), [30, 36]);
+  assert.equal(repsChange(entry(), entry()), undefined);
+  assert.equal(repsChange(undefined, more), undefined);
+  const lighter = { ...more, sets: more.sets.map((z, i) => (i ? { ...z, weight: 1 } : z)) };
+  assert.equal(repsChange(entry(), lighter), undefined);
+});
