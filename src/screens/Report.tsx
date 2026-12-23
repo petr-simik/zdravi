@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTable } from '../lib/store';
-import { Day, Exercise, Habit, Metric, Phase, Session, Workout, addDays, currentPhase, today } from '../lib/model';
+import { Day, Exercise, Habit, Metric, Phase, Session, Workout, addDays, endedPhase, today } from '../lib/model';
 import { Restriction } from '../lib/health';
 import { buildSummary } from '../lib/summary';
 import { useUnlocked } from '../lib/lock';
@@ -16,14 +16,16 @@ export default function Report() {
     restrictions: useTable<Restriction>('restrictions'),
   };
   const unlocked = useUnlocked();
-  const phase = currentPhase(phases);
-  const [len, setLen] = useState<number | 'faze'>(14);
+  // Období: posledních N dní, nebo celá fáze (i ta, co už skončila).
+  const started = phases.filter((p) => p.start <= today()).sort((a, b) => b.start.localeCompare(a.start)).slice(0, 2);
+  const [len, setLen] = useState<number | string>(endedPhase(phases)?.id ?? 14);
   const [health, setHealth] = useState(false);
   const [msg, setMsg] = useState('');
-  const from = len === 'faze' && phase ? phase.start : addDays(today(), 1 - (len as number));
-  const text = buildSummary(data, from, today(), health && unlocked);
-  const opts: [number | 'faze', string][] = [[14, '14 dní'], [28, '4 týdny']];
-  if (phase && phase.start <= today()) opts.push(['faze', 'Celá ' + phase.name.toLowerCase()]);
+  const phase = started.find((p) => p.id === len);
+  const from = phase ? phase.start : addDays(today(), 1 - (Number(len) || 14));
+  const to = phase && phase.end < today() ? phase.end : today();
+  const text = buildSummary(data, from, to, health && unlocked);
+  const opts: [number | string, string][] = [[14, '14 dní'], [28, '4 týdny'], ...started.map((p): [string, string] => [p.id, 'Celá ' + p.name.toLowerCase()])];
 
   return (
     <>

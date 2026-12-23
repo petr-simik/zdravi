@@ -132,6 +132,9 @@ export function currentPhase(phases: Phase[], date = today()): Phase | undefined
   const sorted = [...phases].sort((a, b) => a.start.localeCompare(b.start));
   return sorted.find((p) => date <= p.end) ?? sorted[sorted.length - 1];
 }
+// Fáze, která právě skončila (do daného počtu dní): ještě se dá uzavřít souhrnem.
+export const endedPhase = (phases: Phase[], date = today(), within = 7) =>
+  phases.find((p) => p.end < date && diffDays(p.end, date) <= within);
 export function stepTarget(phase: Phase | undefined, date = today()): number | undefined {
   if (!phase?.steps?.length) return undefined;
   return (phase.steps.find((s) => date <= s.until) ?? phase.steps[phase.steps.length - 1]).target;
@@ -222,7 +225,7 @@ export function startSession(w: Workout, date = today()): Session {
     workout_id: w.id,
     code: w.code,
     date,
-    started_at: new Date().toISOString(),
+    ...(date === today() ? { started_at: new Date().toISOString() } : {}), // zpětný zápis čas nemá
     entries: w.items.map((i) => makeEntry(i)),
   });
 }

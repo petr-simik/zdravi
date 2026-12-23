@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { get, ids, put, remove, uid, useTable } from '../lib/store';
 import {
   DNY, Entry, Exercise, GAP_DAYS, Phase, PlanItem, Session, SetLog, Workout,
-  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsLabel, setText, startSession, targetRpe, topSet,
+  advice, cz, currentPhase, diffDays, easyRpe, gapDays, lastEntry, lastLog, makeEntry, num, plural, repsLabel, setText, startSession, targetRpe, today, topSet,
 } from '../lib/model';
 import { useRestrictions } from '../lib/health';
 import { startRest, stopRest, useWakeLock } from '../lib/timer';
@@ -151,17 +151,20 @@ export function SessionScreen({ id }: { id: string }) {
   const painOk: number = profile?.training?.pain_ok ?? 3;
   const warmup: string[] = profile?.training?.warmup ?? [];
   const live = !!s && !s.finished_at;
+  // Cvičí se právě teď? U zpětného zápisu nemá smysl pauza, rozcvička, rady ani rozsvícený displej.
+  const now = live && (s.date === today() || !!s.started_at);
   // Otevřený je vždy jeden cvik, ten první nedokončený. -1 = rozcvička, null = nic.
   const [cur, setCur] = useState<number | null>(() => {
     if (!s || s.finished_at) return null;
-    if (warmup.length && !s.entries.some(doneSets) && (s.warmup?.length ?? 0) < warmup.length) return -1;
-    return s.entries.findIndex((e) => !isDone(e));
+    if (now && warmup.length && !s.entries.some(doneSets) && (s.warmup?.length ?? 0) < warmup.length) return -1;
+    const i = s.entries.findIndex((e) => !isDone(e));
+    return i < 0 ? null : i;
   });
   const [pain, setPain] = useState<{ i: number; v: number | undefined } | null>(null);
   const [end, setEnd] = useState(false);
   const box = useRef<HTMLElement>(null);
   const moved = useRef(false);
-  useWakeLock(live);
+  useWakeLock(now);
   useEffect(() => {
     // Po dokončení cviku posuň další na obrazovku.
     if (moved.current) box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -171,7 +174,7 @@ export function SessionScreen({ id }: { id: string }) {
   if (!s) return <Back />;
   const w = workouts.find((x) => x.id === s.workout_id);
   const gap = gapDays(s.date, s.id);
-  const easy = gap != null && gap >= GAP_DAYS;
+  const easy = now && gap != null && gap >= GAP_DAYS;
   const rpe = easy ? easyRpe() : targetRpe(currentPhase(phases, s.date), s.date);
   const exOf = (eid: string) => exercises.find((e) => e.id === eid);
   const nameOf = (eid: string) => exOf(eid)?.name ?? eid;
@@ -198,7 +201,7 @@ export function SessionScreen({ id }: { id: string }) {
         : on && j > si && !z.done && z.weight == null ? { ...z, weight: x.weight } : z),
     });
     save(entries);
-    if (!on || !live) return;
+    if (!on || !now) return;
     if (entries.every(isDone)) stopRest();
     else startRest(rest);
   };
@@ -241,11 +244,11 @@ export function SessionScreen({ id }: { id: string }) {
         <Summary s={s} nameOf={nameOf} />
       )}
       {live && <RestrictionBanner affects="training" />}
-      {live && easy && !restricted && (
+      {now && easy && !restricted && (
         <p className="note">Poslední trénink před {gap} dny. Začni lehčeji, než je předvyplněno. Předvyplněné váhy jsou z minula.</p>
       )}
 
-      {live && warmup.length > 0 && (
+      {now && warmup.length > 0 && (
         <section className={'part' + (cur === -1 ? ' open' : '')} ref={cur === -1 ? box : undefined}>
           <button className="part-h" aria-expanded={cur === -1} onClick={() => setCur(cur === -1 ? null : -1)}>
             <span className="grow"><h2>Rozcvička</h2><span className="muted small">asi 10 minut</span></span>
@@ -282,7 +285,7 @@ export function SessionScreen({ id }: { id: string }) {
         const unit = e.target.unit;
         const open = cur === ei;
         const full = isDone(e);
-        const rada = live && !restricted ? advice(prev, log ? diffDays(log.session.date, s.date) : null, painOk) : undefined;
+        const rada = now && !restricted ? advice(prev, log ? diffDays(log.session.date, s.date) : null, painOk) : undefined;
         const tip = easy && rada?.kind !== 'easy' ? undefined : rada; // pauzu už hlásí poznámka nahoře
         const ask = e.sets.findIndex((x) => x.done && x.rpe == null);
         const first = e.sets.findIndex((x) => !x.done);
@@ -330,8 +333,8 @@ export function SessionScreen({ id }: { id: string }) {
                   <div className="rpe" role="group" aria-label={`RPE série ${ask + 1}`}>
                     <p className="small"><b>{ask + 1}. série: {unit === 'op' ? 'kolik opakování zbývalo v zásobě?' : 'jak těžká byla? 10 je maximum'}</b></p>
                     <div>
-                      {[[6, '4'], [7, '3'], [8, '2'], [9, '1'], [10, 'nic']].map(([v, l]) => (
-                        <button key={v} aria-label={`RPE ${v}, v zásobě ${l}`} onClick={() => setRpe(ei, ask, v as number)}><b>{unit === 'op' ? l : v}</b><small>RPE{unit === 'op' ? ' ' + v : ''}</small></button>
+                      {[[6, '4+'], [7, '3'], [8, '2'], [9, '1'], [10, 'nic']].map(([v, l]) => (
+                        <button key={v} aria-label={unit === 'op' ? `RPE ${v}, v zásobě ${l}` : `RPE ${v}`} onClick={() => setRpe(ei, ask, v as number)}><b>{unit === 'op' ? l : v}</b><small>RPE{unit === 'op' ? ' ' + v : ''}</small></button>
                       ))}
                     </div>
                   </div>

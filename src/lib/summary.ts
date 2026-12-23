@@ -3,7 +3,7 @@ import {
   Day, Exercise, Habit, Metric, Phase, Session, Workout,
   addDays, cz, diffDays, num, plural, repsLabel, setText, stepTarget, topSet, weekday,
 } from './model';
-import { Restriction, isActive } from './health';
+import { Restriction } from './health';
 
 export const SYMPTOMS: { id: 'mucus' | 'back' | 'neck' | 'fresh'; name: string; range: [number, number] }[] = [
   { id: 'mucus', name: 'Zahlenění', range: [0, 10] },
@@ -117,7 +117,10 @@ export function buildSummary(d: SummaryData, from: string, to: string, health: b
       return v.length > 0 && `${s.name}: průměr ${n1(mean(v))}, rozmezí ${Math.min(...v)}-${Math.max(...v)}, ${plural(v.length, 'zápis', 'zápisy', 'zápisů')}`;
     }));
     sec('VEČERNÍ POZNÁMKY', days.filter((x) => x.evening?.note).sort((a, b) => a.date.localeCompare(b.date)).map((x) => `${cz(x.date)} ${x.evening!.note}`));
-    sec('PLATNÁ OMEZENÍ', d.restrictions.filter((r) => isActive(r, to)).map((r) => r.text));
+    // Všechna omezení, která do období zasáhla, i ta už ukončená: vysvětlují vynechané tréninky.
+    sec('OMEZENÍ V TOMTO OBDOBÍ', d.restrictions
+      .filter((r) => (!r.from || r.from <= to) && (!r.until || (r.until >= from && r.until >= (r.from ?? ''))))
+      .map((r) => `${r.text} (${[r.from && 'od ' + cz(r.from), r.until ? 'do ' + cz(r.until) : 'do odvolání'].filter(Boolean).join(' ')})`));
   }
   return out.join('\n');
 }

@@ -129,6 +129,34 @@ test('souhrn: zdravotní část jen na požádání, značky až od 3 dnů', () 
   const on = summary.buildSummary(d, '2026-01-01', '2026-01-08', true);
   assert.match(on, /Zahlenění: průměr 3,5, rozmezí 0-7, 8 zápisů/);
   assert.match(on, /tajné/);
+  assert.match(on, /klid \(do odvolání\)/);
   assert.deepEqual(summary.byTag(days, 'mucus', '2026-01-01', '2026-01-08'), [{ tag: 'káva', on: 1, nOn: 3, off: 5, nOff: 5 }]);
   assert.deepEqual(summary.byTag(days, 'mucus', '2026-01-02', '2026-01-08'), []);
+});
+
+test('skončená fáze jde shrnout i po termínu, i s omezením, které mezitím skončilo', () => {
+  const phases = [
+    { id: 'f0', name: 'Fáze 0', start: '2026-01-01', end: '2026-01-31', goals: [], steps: [] },
+    { id: 'f1', name: 'Fáze 1', start: '2026-02-01', end: '2026-03-31', goals: [], steps: [] },
+  ];
+  assert.equal(model.currentPhase(phases, '2026-02-01').id, 'f1');
+  assert.equal(model.endedPhase(phases, '2026-01-31'), undefined);
+  assert.equal(model.endedPhase(phases, '2026-02-01').id, 'f0');
+  assert.equal(model.endedPhase(phases, '2026-02-08'), undefined);
+  const base = { days: [], sessions: [], workouts: [], exercises: [], metrics: [], habits: [], phases };
+  const restrictions = [
+    { id: 'a', text: 'klid', from: '2026-01-10', until: '2026-01-20', affects: ['training'] },
+    { id: 'b', text: 'pozdejsi', from: '2026-02-05', affects: [] },
+    { id: 'c', text: 'drivejsi', from: '2025-12-01', until: '2025-12-20', affects: [] },
+  ];
+  const t = summary.buildSummary({ ...base, restrictions }, '2026-01-01', '2026-01-31', true);
+  assert.match(t, /Fáze 0, den 31 z 31/);
+  assert.match(t, /klid \(od 10\. 1\. do 20\. 1\.\)/);
+  assert.doesNotMatch(t, /pozdejsi|drivejsi/);
+});
+
+test('zpětný zápis tréninku nemá čas začátku', () => {
+  const w = { id: 'w', code: 'A', name: 'A', weekday: 1, items: [item()] };
+  assert.equal(model.startSession(w, '2026-01-05').started_at, undefined);
+  assert.ok(model.startSession(w).started_at);
 });

@@ -2,7 +2,7 @@ import { ReactNode, useState } from 'react';
 import { put, uid, useTable, get, ids, Row } from '../lib/store';
 import {
   Day, Habit, Metric, PARTS, Part, Phase, Session, Workout,
-  DNY, DNY_KR, addDays, cz, currentPhase, dayOf, diffDays, num, partOf, plural, saveDay, startSession, stepTarget, weekday,
+  DNY, DNY_KR, addDays, cz, currentPhase, dayOf, diffDays, endedPhase, num, partOf, plural, saveDay, startSession, stepTarget, weekday,
 } from '../lib/model';
 import { useRestrictions } from '../lib/health';
 import { useUnlocked } from '../lib/lock';
@@ -134,6 +134,8 @@ export default function Today() {
     phaseLine = `${phase.name}, den ${diffDays(phase.start, date) + 1} z ${diffDays(phase.start, phase.end) + 1}`;
   else if (phase && date < phase.start) phaseLine = `${phase.name} začíná za ${plural(diffDays(date, phase.start), 'den', 'dny', 'dní')}`;
   const toEnd = phase && date >= phase.start ? diffDays(now, phase.end) : 99;
+
+  const ended = endedPhase(phases, now);
 
   const pickDay = (d: string) => { setSel(d === now ? null : d); setOpened({}); };
   const isOpen = (p: Part) => opened[p] ?? (past || p === partNow);
@@ -268,6 +270,12 @@ export default function Today() {
         <a className="btn ghost wide" href="#/vice/navyky"><Icon n="plus" size={20} /> Přidat první návyk</a>
       )}
 
+      {!past && ended && (
+        <a className="tip" href="#/metriky/souhrn">
+          <span className="grow">{ended.name} skončila {cz(ended.end)} Zkopíruj si její souhrn.</span>
+          <Icon n="next" size={20} />
+        </a>
+      )}
       {!past && toEnd >= 0 && toEnd <= 10 && (
         <a className="tip" href="#/metriky/souhrn">
           <span className="grow">{phase!.name} končí {toEnd === 0 ? 'dnes' : `za ${plural(toEnd, 'den', 'dny', 'dní')}`}. Připrav si souhrn.</span>
